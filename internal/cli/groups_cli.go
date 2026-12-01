@@ -64,6 +64,17 @@ const groupUsage = `usage:
                                           reasoning or when the cheap ones fail), steady (the strongest model of
                                           each of up to three providers, each behind the other). A name or id in
                                           use is numbered, never replaced
+  magpie group share <id> [--title <t>] [--about <text>] [--by <name>] [--unlisted]
+                                          share a group at a usemagpie.ai/g/… link: listed on usemagpie.ai/groups,
+                                          or --unlisted, opened only by its link. Its models, routing and rules
+                                          go; no key, account or folder, and a provider you added yourself is
+                                          named custom. Again, it updates the link; --stop takes it down;
+                                          --text prints it as text to paste instead, sending nothing. A group
+                                          removed leaves its link up: share <link> --stop takes it down
+  magpie group import <link|text|-> [--over <id>]
+                                          add a group shared at a usemagpie.ai/g/… link (or as text): each model
+                                          you don't have goes to the same model from a provider you have, or is
+                                          left out; --over <id> replaces that group (the author's newer version)
   magpie group rm <id>…                   remove groups (one magpie found is hidden instead)
   magpie group restore <id>               bring back a group magpie found that you removed
   magpie group auto [on|off]              whether magpie finds groups on its own (on by default); off, none is
@@ -154,6 +165,7 @@ const groupUsage = `usage:
        magpie group set deepseek-anywhere routing=cheap  # the provider it costs least on now first (DeepSeek's off-peak hours)
        magpie group set free-pool routing=drain          # one account until it is used up, then the next, never back
        magpie group set checkins routing=expiring        # free quota first, the soonest to expire first; paid only when none is left
+       magpie group set checkins routing=free-cheap      # free quota first, the soonest to expire first; then the cheapest paid
        magpie group set mixed routing=fit                # the smallest context window that holds the request first; the big ones kept for long requests
        magpie group pick opus-anywhere copilot/claude-opus-5.5
        magpie claude group/opus-anywhere`
@@ -176,6 +188,7 @@ var routingNames = []struct {
 	{provider.Drain, "drain", []string{"until-used-up", "use-up", "sticky"}},
 	{provider.PaceDrain, "pace-drain", []string{"pace-then-drain", "expiry-one-by-one"}},
 	{provider.FreeExpiring, "expiring", []string{"free-expiring", "free-expiry", "free-soonest", "soonest-free"}},
+	{provider.FreeCheapest, "free-cheap", []string{"free-cheapest", "free-then-cheapest", "free-then-cheap"}},
 	{provider.SmallFirst, "fit", []string{"small-first", "smallest-first", "small-context-first", "context"}},
 	{provider.Manual, "manual", []string{"pick", "picked", "pinned"}},
 }
@@ -809,6 +822,10 @@ func groupCmd(args []string) error {
 		return showGroup(g)
 	case "template", "templates", "tpl":
 		return templateCmd(rest)
+	case "share", "publish":
+		return groupShareCmd(rest)
+	case "import":
+		return groupImportCmd(rest)
 	case "rule", "rules":
 		return ruleCmd(rest)
 	case "show":

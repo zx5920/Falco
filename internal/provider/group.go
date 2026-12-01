@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -63,7 +64,10 @@ const (
 	// answered it whatever happens: resting, all but used up or past the
 	// usage cap set on it, it is still the one asked, and its error goes
 	// to the agent rather than the conversation to another. A usage cap
-	// still keeps new conversations off it.
+	// still keeps new conversations off it. A refusal by the vendor's
+	// safety filter is the exception: it is about the words, which that
+	// account refuses every time, so the others are asked after it, and
+	// the one that answers keeps the conversation.
 	AffinityStrict = "strict"
 )
 
@@ -172,6 +176,11 @@ func (g Group) Waits() time.Duration {
 // itself: every member waited for, whatever the default for every group.
 // 0 is a group that sets nothing, which follows that default.
 const FirstTokenWait = -1
+
+// FirstTokenLongest is the most seconds a provider's own FirstToken may
+// give a reply to begin: the gateway gives a vendor 10 minutes to send
+// its headers (upstreamHeaderWait).
+const FirstTokenLongest = 600
 
 // FirstTokenOr is the seconds the group lets a member take to its first
 // content: its own FirstToken, else the default for every group
@@ -1014,6 +1023,30 @@ func windowless(id string) string {
 	return m[1]
 }
 
+// windowTokens is the context window, in tokens, an id offers its model at
+// after an "@" (windowless): 300000 for claude-opus-5-5@300k, 1000000 for
+// @1m, 131072 for grok-4.7@131072; 0 for an id at no window.
+func windowTokens(id string) int64 {
+	w := windowless(id)
+	if w == id {
+		return 0
+	}
+	n := strings.ToLower(strings.TrimSpace(id))
+	n = n[strings.LastIndexByte(n, '@')+1:]
+	mul := int64(1)
+	switch {
+	case strings.HasSuffix(n, "k"):
+		mul, n = 1000, n[:len(n)-1]
+	case strings.HasSuffix(n, "m"):
+		mul, n = 1000000, n[:len(n)-1]
+	}
+	v, err := strconv.ParseInt(n, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v * mul
+}
+
 // editionTwins are the models a vendor's international edition lists
 // under another id than its China edition does, which are the same model:
 // the found groups merge each with its twin, as they merge Qoder's and
@@ -1209,9 +1242,12 @@ func autoGroupsOf(entries []Entry, same map[string]string, least int) []Group {
 				order = append(order, k)
 			}
 			by[k] = append(by[k], e)
-		} else if o := by[k][i]; windowless(o.Model) != o.Model && windowless(e.Model) == e.Model {
+		} else if o := by[k][i]; windowless(o.Model) != o.Model && (windowless(e.Model) == e.Model || windowTokens(e.Model) > windowTokens(o.Model)) {
 			// a provider that serves the model unsized and at a window
-			// (grok-4.7 and grok-4.7@500k) is in the group by the model
+			// (grok-4.7 and grok-4.7@500k) is in the group by the model;
+			// one that serves it at windows only, by the longest, at the
+			// same price per token (the owner, 11-29: Cursor's
+			// gemini-4-neon@300k was in auto/gemini-4-neon over its @1m)
 			by[k][i] = e
 		}
 	}
@@ -1283,6 +1319,25 @@ func GroupHasNative(id string, api Protocol) bool {
 		}
 		for _, m := range ms {
 			if m.Provider.Native(m.Model) == api {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// GroupHasPlugin says whether a ready member is served by the plugin's
+// provider, whatever magpie names it. Like GroupHasNative, the answer is
+// kept while the files stay the same, so agent drift polls find no members
+// again for each entry.
+func GroupHasPlugin(id, pluginID string) bool {
+	return keptOf("group plugin "+pluginID+" "+id, func() bool {
+		_, ms, ok := GroupFinder()(id)
+		if !ok {
+			return false
+		}
+		for _, m := range ms {
+			if m.Provider.PluginProvider() == pluginID {
 				return true
 			}
 		}
@@ -2474,7 +2529,24 @@ func DeleteGroup(id string) error {
 	if !found {
 		return fmt.Errorf("no group %q", id)
 	}
-	return store(f)
+	if err := store(f); err != nil {
+		return err
+	}
+	groupsGone([]string{id})
+	return nil
+}
+
+// GroupsGone, when set, is told the ids of the user's groups that were
+// removed, once the removal is stored: by DeleteGroup (and so
+// DeleteGroups) and by a sync that mirrors another computer's groups.
+// groupshare sets it, so a group made later under the same id is not
+// taken as the one that was shared or imported (#7883).
+var GroupsGone func(ids []string)
+
+func groupsGone(ids []string) {
+	if f := GroupsGone; f != nil && len(ids) > 0 {
+		f(ids)
+	}
 }
 
 // DeleteGroups removes several groups at once, as DeleteGroup does each
