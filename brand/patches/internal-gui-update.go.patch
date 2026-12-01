@@ -1,8 +1,8 @@
 diff --git a/internal/gui/update.go b/internal/gui/update.go
-index 115b58cc1..81794a237 100644
+index e6ad2aba0..40f672eea 100644
 --- a/internal/gui/update.go
 +++ b/internal/gui/update.go
-@@ -826,8 +826,9 @@ func (u *updater) jsonIn(lang string) updateJSON {
+@@ -892,8 +892,9 @@ func (u *updater) jsonIn(lang string) updateJSON {
  		}
  	}
  	if u.latest != nil {
@@ -12,5 +12,5 @@ index 115b58cc1..81794a237 100644
 +		// no release page url either, since it would name this build's code host
 +		j.Latest, j.Notes = u.latest.Version, update.StripInstall(u.latest.Notes)
  	}
- 	return j
- }
+ 	if u.state == "available" && u.stuck == "container" && hook.On() {
+ 		j.Hook, j.Stuck, j.URL = hookIn(hook, j.Latest), "", ""

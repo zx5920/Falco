@@ -1,8 +1,8 @@
 diff --git a/internal/gui/assets/app.js b/internal/gui/assets/app.js
-index 59bf636f7..9b65ef25e 100644
+index 57a909c29..fb95ffb7d 100644
 --- a/internal/gui/assets/app.js
 +++ b/internal/gui/assets/app.js
-@@ -4620,7 +4620,7 @@ function updateStuck(u) {
+@@ -4700,7 +4700,7 @@ function updateStuck(u) {
  // ---------- what's new ----------
  // After an update the window (or kestrel web) shows each release's changes
  // since the one last run, once; Settings' version row opens it again.
@@ -11,16 +11,16 @@ index 59bf636f7..9b65ef25e 100644
  let whatsNewAsked = false;
  // cliBehindOnce: the terminal's kestrel is a copy, not the installer's
  // link, so it can't follow updates (#531); advice once per load, window only
-@@ -8649,7 +8649,7 @@ function iconPicker(ed) {
+@@ -8724,7 +8724,7 @@ function iconPicker(ed) {
        box.append(reset);
      }
      if (asking) {
--      const u = input(typed, "https://example.com/icon.png", "url");
+-      const u = input(typed, "https://example.com", "url");
 +      const u = input(typed, "https://…/icon.png", "url");
        u.className = "icon-url";
-       u.setAttribute("aria-label", t("Image URL"));
+       u.setAttribute("aria-label", t("Image or website URL"));
        u.onkeydown = (e) => {
-@@ -20141,7 +20141,7 @@ function renderCLI(r) {
+@@ -20325,7 +20325,7 @@ function renderCLI(r) {
  }
  
  // Settings' Download source (#893): a GitHub mirror before github.com, as
@@ -29,7 +29,7 @@ index 59bf636f7..9b65ef25e 100644
  let mirrorEditing = false, mirrorDraft = "", mirrorErr = "";
  function renderSettings() {
    const s = prefs;
-@@ -20359,34 +20359,9 @@ function renderSettings() {
+@@ -20546,34 +20546,9 @@ function renderSettings() {
      const who = self.pubWho?.(s) || t("Public address");
      row(who, t("KESTREL_PUBLIC_URL: where other computers reach the gateway, with a gateway key"), s.publicURL, copyBtn(s.publicURL, who)).id = "publicURLRow";
    }
@@ -67,7 +67,7 @@ index 59bf636f7..9b65ef25e 100644
    // kestrel uninstall, from the app (Jevik_AI on X deleted kestrel's folders
    // by hand and Codex kept pointing at a gateway that was gone). Never in a
    // browser: kestrel web would be taken off the computer serving the page.
-@@ -21134,9 +21109,8 @@ function renderGitHubToken(s) {
+@@ -21324,9 +21299,8 @@ function renderGitHubToken(s) {
    save.onclick = () => { const v = i.value.trim(); if (!v) return i.focus(); set(v); };
    i.oninput = () => { githubTokenDraft = i.value; };
    i.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") save.onclick(); };
@@ -79,7 +79,7 @@ index 59bf636f7..9b65ef25e 100644
  }
  
  // warmTimes is a daily warm-up's times of day as settings keep them: the
-@@ -22099,7 +22073,7 @@ function renderRedact(s, keep) {
+@@ -22311,7 +22285,7 @@ function renderRedact(s, keep) {
      }, settingsErr))).id = "agentTelemetryAllRow";
    rowIn(share, t("Count me as a user"), t("Once a day, a random id for this computer with kestrel's version and system"),
      onOff(!s.noStats, (on) => savePrefs({ ...keep, noStats: !on })));
@@ -88,7 +88,7 @@ index 59bf636f7..9b65ef25e 100644
      onOff(!s.noUsageStats, (on) => savePrefs({ ...keep, noUsageStats: !on })));
    if (!featureHides($('#nav button[data-view="masking"]'))) {
      const open = el("button", "", t("Open"));
-@@ -24753,3 +24727,26 @@ if (mode === "window" && params.get("import")) {
+@@ -24936,3 +24910,26 @@ if (mode === "window" && params.get("import")) {
  }
  if (mode === "window" && params.get("ask") === "quit") { params.delete("ask"); history.replaceState(null, "", "?" + params); askQuit(); }
  if (mode === "window" && params.get("view") === "providers" && params.get("edit")) editing = params.get("edit");

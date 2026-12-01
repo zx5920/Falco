@@ -1,5 +1,5 @@
 diff --git a/internal/update/update.go b/internal/update/update.go
-index 5ed11312e..481c58236 100644
+index 0c53fabf0..2c91bc52e 100644
 --- a/internal/update/update.go
 +++ b/internal/update/update.go
 @@ -1,12 +1,25 @@
@@ -93,13 +93,13 @@ index 5ed11312e..481c58236 100644
  }
  
  // Release is one published version.
-@@ -160,6 +207,9 @@ func LatestStable(ctx context.Context) (*Release, error) {
- }
- 
- func latestAt(ctx context.Context, feed, lang string) (*Release, error) {
+@@ -163,6 +210,9 @@ func LatestStable(ctx context.Context) (*Release, error) {
+ // latestAt is channel's release ("" every version) from feed, which asks
+ // for it, or from GitHub as Settings' update source says (fallback.go).
+ func latestAt(ctx context.Context, feed, lang, channel string) (*Release, error) {
 +	if strings.TrimSpace(feed) == "" {
 +		return nil, ErrNoFeed
 +	}
  	if githubOnly() {
- 		return githubLatest(ctx, lang)
+ 		return githubLatest(ctx, lang, channel)
  	}
