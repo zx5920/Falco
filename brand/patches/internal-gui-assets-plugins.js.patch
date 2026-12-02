@@ -1,5 +1,5 @@
 diff --git a/internal/gui/assets/plugins.js b/internal/gui/assets/plugins.js
-index efc11b1c9..df36622e4 100644
+index c1a7cf089..26e29aec5 100644
 --- a/internal/gui/assets/plugins.js
 +++ b/internal/gui/assets/plugins.js
 @@ -31,6 +31,23 @@
@@ -26,7 +26,7 @@ index efc11b1c9..df36622e4 100644
    const SEARCH = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3";
    const DOWN = "M8 3v7.5 M4.8 7.6 8 10.8l3.2-3.2 M3.5 13h9";
    const STAR = "M8 2.5l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.7l-3.6 1.9.7-4L2.2 6.8l4-.6z";
-@@ -622,6 +639,7 @@
+@@ -686,6 +703,7 @@
        meta.append(b);
      }
      c.append(top, sum, meta);
@@ -34,7 +34,7 @@ index efc11b1c9..df36622e4 100644
      c.onclick = () => detail(l);
      c.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); detail(l); } };
      return c;
-@@ -716,7 +734,7 @@
+@@ -783,7 +801,7 @@
      if (l.community) {
        const v = el("span", "pm-verified");
        v.append(glyph(SHIELD, 11, 1.5), el("span", "", t("kestrel community")));
@@ -43,7 +43,7 @@ index efc11b1c9..df36622e4 100644
        by.append(v);
        return by;
      }
-@@ -1041,6 +1059,9 @@
+@@ -1134,6 +1152,9 @@
  
    function drawBody() {
      if (!body) return;
@@ -53,7 +53,7 @@ index efc11b1c9..df36622e4 100644
      const key = tab + (query ? ":q" : "");
      body.classList.toggle("enter", shown !== key);
      shown = key;
-@@ -1116,13 +1137,8 @@
+@@ -1211,13 +1232,8 @@
      const box = el("div", "pm-foot");
      const trust = el("p", "pm-trust");
      trust.append(glyph(SHIELD, 12, 1.5), el("span", "", t("A plugin is someone else's code with your sign-in or your requests: install the ones you trust.")));
@@ -69,8 +69,8 @@ index efc11b1c9..df36622e4 100644
      return box;
    }
  
-@@ -1864,18 +1880,8 @@
-     if (l.providers?.length) fact(t("Signs in to"), l.providers.join(t(", ")));
+@@ -1974,18 +1990,8 @@
+     import("./pluginupdates.js").then(() => pmAuto(fact, l.package, { entryOf, refresh, isPath }), () => {});
      main.append(facts);
      const links = el("div", "pm-links");
 -    const link = (label, href) => {
@@ -90,7 +90,7 @@ index efc11b1c9..df36622e4 100644
      const like = local ? null : window.pmCounts?.like(l.package, () => { const e = entryOf(l.package); return !!e && !e.off; });
      if (like) links.append(like);
      main.append(links);
-@@ -1892,6 +1898,10 @@
+@@ -2002,6 +2008,10 @@
      main.append(l.note || "");
      if (l.replaces) main.append(el("p", "pm-note", t("kestrel's own sign-in to this subscription is deprecated: this plugin takes its place, and accounts signed in there move to it.")));
      const readme = el("div", "pm-readme");
@@ -101,7 +101,7 @@ index efc11b1c9..df36622e4 100644
      const pageKey = l.package + "\n" + (document.documentElement.lang || "en");
      const had = pages.get(pageKey);
      const day = (p) => {
-@@ -1912,6 +1922,7 @@
+@@ -2025,6 +2035,7 @@
      // outside Providers (#3779)
      confirmAsk = ed;
      openModal(ed);
