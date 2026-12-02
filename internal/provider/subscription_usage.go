@@ -105,6 +105,11 @@ type QuotaWindow struct {
 	Span  time.Duration `json:"-"`
 	Model string        `json:"-"`
 	Aside bool          `json:"aside,omitempty"`
+	// Group is set on a custom provider's quota group (quota_groups.go),
+	// and AlertAt on one with an alert share of its own, which the usage
+	// alert tells it at in place of Settings' (dueAlerts).
+	Group   bool `json:"group,omitempty"`
+	AlertAt int  `json:"alertAt,omitempty"`
 	// Credits is set on each window of a ChatGPT account that holds
 	// credits (has_credits with a balance left, or unlimited): using the
 	// window up doesn't stop it, the vendor spends the credits instead
@@ -840,6 +845,9 @@ type claudeUsageEntry struct {
 	wait     time.Duration // how long after tried it runs again unasked
 	err      error         // what the last run said, when it failed
 	whole    bool          // /usage was read: ws has every window the account has
+	// statuses is each window's status Claude Code told, by kind: a new map
+	// each telling, never written to in place (KeptClaudeLimits)
+	statuses map[string]claudeStatusTold
 }
 
 // windows is what e keeps as of now, partial where /usage never read it.
@@ -1144,7 +1152,8 @@ func claudeWindows(ctx context.Context, user string, active bool) ([]QuotaWindow
 	if c.m == nil {
 		c.m = map[string]claudeUsageEntry{}
 	}
-	c.m[key] = claudeUsageEntry{at: now, ws: ws, heard: e.heard, tried: now, asked: asked, wait: e.wait, whole: true}
+	// a status told stands while /usage reads its window as told
+	c.m[key] = claudeUsageEntry{at: now, ws: ws, heard: e.heard, statuses: c.m[key].statuses, tried: now, asked: asked, wait: e.wait, whole: true}
 	c.Unlock()
 	clearClaudeSaid(user, ws) // read well: the reading decides (claude_said_out.go)
 	// as of now, as a kept reading is: /usage gives a reset to the minute

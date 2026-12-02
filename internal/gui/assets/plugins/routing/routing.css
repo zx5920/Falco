@@ -332,6 +332,9 @@
 :where(.rt-gpage.max720) .rt-togallery > span { display: none; }
 /* the toolbar's Hide plans: every group's quota lines folded */
 .rt-groups.rt-noplans .rt-gquota { display: none; }
+/* a group's members line: with the plans shown, only the members no bar
+   stands for (rt-grest, planRest); hidden, the whole line (rt-gall) */
+.rt-groups.rt-noplans .rt-grest, .rt-groups:not(.rt-noplans) .rt-gall { display: none; }
 /* the groups page's toolbar: the filter first, then how many */
 .rt-gsec > .row-head:first-child .rt-gfilter { flex: 0 1 300px; width: auto; margin: 0; }
 /* the count gives way first, as Routing's note does (#6669): with the
@@ -771,7 +774,11 @@ button.rt-session { cursor: pointer; }
 .rt-pick small { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
 .rt-pick.on { color: var(--fg); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); cursor: default; }
 .rt-pick.on .dot { background: var(--accent); box-shadow: none; }
-.rt-pick.off { opacity: .55; }
+.rt-pick.off { opacity: .8; }
+.rt-pick.off.on { border-color: color-mix(in srgb, var(--amber, var(--muted)) 65%, var(--line)); }
+.rt-pick.off .n { text-decoration: line-through; text-decoration-thickness: 1px; }
+.rt-pick.off .ic, .rt-pick.off .ic-stack { filter: grayscale(1); opacity: .7; }
+.rt-pick .rt-pick-unavailable { color: var(--amber, var(--muted)); font-weight: 600; }
 .rt-pick:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
 .rt-gnone { padding: 14px; font-size: 12px; line-height: 1.5; }
 /* the routing groups switched off: where they were, a line of why and the
@@ -979,6 +986,8 @@ body.window .rt-gedit > .bar { --vfoot: 8px; }
 .rt-gedit > .rt-gkeys[hidden] { display: none; }
 .rt-gkey { min-width: 0; }
 .rt-gredact-b { min-width: 0; }
+.rt-greview-b { min-width: 0; }
+.rt-greview-b > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-gadd {
   justify-self: start; display: inline-flex; align-items: center; gap: 6px;
   height: 28px; padding: 0 11px 0 9px; border-radius: 8px;

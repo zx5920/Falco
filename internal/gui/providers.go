@@ -256,8 +256,10 @@ type providerJSON struct {
 	Socket      string `json:"socket"`
 	TakesSocket bool   `json:"takesSocket"`
 	// asked as usual after a quota refusal or a 429, never set aside for
-	// it (provider.LimitRestOff)
-	LimitRestOff bool `json:"limitRestOff"`
+	// it (provider.LimitRestOff); TakesLimitRestOff: the editor offers it,
+	// for a plugin's provider too (provider.TakesLimitRestOff)
+	LimitRestOff      bool `json:"limitRestOff"`
+	TakesLimitRestOff bool `json:"takesLimitRestOff,omitempty"`
 	// a Remote magpie's models named by the provider serving each there
 	// (provider.UpstreamProviders, lcc580 on X)
 	UpstreamProviders bool `json:"upstreamProviders,omitempty"`
@@ -325,6 +327,9 @@ type providerJSON struct {
 	BalanceURL    string `json:"balanceURL,omitempty"`
 	BalancePath   string `json:"balancePath,omitempty"`
 	BalanceMethod string `json:"balanceMethod,omitempty"`
+	// QuotaGroups are a custom provider's named allowances
+	// (provider.QuotaGroup), each a window on its card
+	QuotaGroups []provider.QuotaGroup `json:"quotaGroups,omitempty"`
 	// NoBalanceProbe: the look for a balance query is turned off
 	NoBalanceProbe bool `json:"noBalanceProbe,omitempty"`
 	// the query magpie found by itself for a relay added by hand with no
@@ -1136,7 +1141,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		ID: p.ID, Name: p.Name, Icon: p.Icon, IconFrom: p.IconFrom, Preset: p.Preset, Host: p.Host(),
 		Chat: p.Chat, Responses: p.Responses, Anthropic: p.Anthropic, Gemini: p.Gemini, Decide: p.Decide, BaseAPI: p.BaseAPI, ModelTest: p.ModelTest(), TestsAs: p.TestClients(), TestPicks: p.TestPicks(), DecideTest: p.AsksDecideModels(), MarksKinds: p.MarksKinds(),
 		Catalog: p.Catalog, Website: p.Website, KeysURL: p.KeysURL,
-		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountCaps: p.AccountCaps, AccountWindowCaps: p.AccountWindowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
+		Proxy: p.Proxy, AccountProxies: p.AccountProxies, AccountModels: p.AccountModels, AccountCaps: p.AccountCaps, AccountWindowCaps: p.AccountWindowCaps, AccountWindowAmounts: p.AccountWindowAmounts, AccountNames: p.AccountNames, Headers: p.Headers, ExtraBody: p.ExtraBody, ReplyHeaders: p.ReplyHeaders, PassHeaders: p.PassHeaders, Searches: p.Searches, Cline: p.ClinePinnable(), PinUpstream: p.PinUpstream, Unredacted: p.Unredacted, CountFree: p.CountFree, Billing: p.Billing, BillingKind: p.BillingKind(), InsecureTLS: p.InsecureTLS, TakesInsecureTLS: p.TakesInsecureTLS(), HTTP1: p.HTTP1, TakesHTTP1: p.TakesHTTP1(), ClientCert: tilde(p.ClientCert), ClientKey: tilde(p.ClientKey), ServerCA: tilde(p.ServerCA), TakesClientCert: p.TakesClientCert(), ServerPin: p.ServerPin, TakesServerPin: p.TakesServerPin(), Resolve: p.Resolve, TakesResolve: p.TakesResolve(), Addresses: p.Addresses, Socket: p.Socket, TakesSocket: p.TakesSocket(), LimitRestOff: p.LimitRestOff, TakesLimitRestOff: p.TakesLimitRestOff(), UpstreamProviders: p.UpstreamProviders, ImageFilesOff: p.ImageFilesOff, TakesImageFiles: p.TakesImageFiles(), NativeCompaction: p.NativeCompaction, CarriesCompaction: p.CarriesCompaction(), PassUserAgent: !p.MagpieUserAgent, OwnClient: p.OwnClient(), PassErrors: p.PassErrors, TakesPassErrors: p.TakesPassErrors(), StreamOff: p.StreamOff, AuthHeader: p.AuthHeader, BothAuth: p.BothAuth(), BalanceURL: p.BalanceURL, BalancePath: p.BalancePath, BalanceMethod: p.BalanceMethod, QuotaGroups: p.QuotaGroups, NoBalanceProbe: p.NoBalanceProbe, ModelsURL: p.ModelsURL, MediaURL: p.MediaURL, MediaAPI: p.MediaAPI, ListOff: p.ListsOff(), TakesListOff: p.Account == nil && !p.IsPlugin() && !p.DecideOnly(), TakesModelHeaders: p.Account == nil, PicksUpstream: p.PicksUpstream(), DecideAPIKind: p.DecideAPIKind(),
 		Ready: p.Ready(), Chosen: p.PicksOf(avail), Agents: make([]providerAgent, 0, len(agents)),
 		Fallback: p.Fallback, Routing: p.Routing, Sink: p.Sink, UseFirst: p.UseFirst, NoStandIn: p.NoStandIn, Affinity: p.Affinity, KeepLogin: p.KeepLogin, KeepLoginAs: p.KeepLoginAs, SwitchOnly: p.SwitchOnly, RestartApp: p.RestartApp, AutoSwitch: p.AutoSwitch, Self: p.SelfAnswered(), KeepSelf: p.KeepSelf, ThisDevice: p.ThisDevice, CapStop: p.CapStop, CapCareful: p.CapCareful, Unlisted: p.Unlisted, NoModels: p.ServesNone(), BestInFamily: p.BestInFamily && len(p.Models) == 0 && !p.NoModels, FreeOnly: p.FreeOnly && len(p.Models) == 0 && !p.NoModels, Off: p.Off, Contexts: p.Contexts,
 		MaxConcurrency: p.MaxConcurrency, PluginConcurrency: p.PluginConcurrency(), MaxAccounts: p.MaxAccounts, PluginAccounts: p.PluginAtOnce(), PriceRate: p.PriceRate, KeyPriceRates: p.KeyPriceRates, TopUpRate: p.TopUpRate, RateReadHours: p.RateReadHours, KeyGroupRates: keyGroupRatesOf(p), KeyRateFactors: p.KeyRateFactors, EndpointPriceRates: p.EndpointPriceRates, RateEndpoints: rateEndpointsOf(p), AgentAccounts: p.AgentAccounts,
@@ -2321,6 +2326,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// left out, they are kept
 			MediaURL *string `json:"mediaURL"`
 			MediaAPI *string `json:"mediaAPI"`
+			// QuotaGroups are a custom provider's named allowances
+			// (quotagroups.js), [] for none; left out, they are kept
+			QuotaGroups *[]provider.QuotaGroup `json:"quotaGroups"`
 			// LibraryShared, on a Remote magpie, is the switch for its
 			// Library's skills and prompts (library.SetBorrow)
 			LibraryShared *bool `json:"libraryShared"`
@@ -2423,8 +2431,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			// weight routing, 1 to provider.MaxKeyWeight (0 or 1: none)
 			Weight int `json:"weight"`
 			// Spend, for keyspendcap: the spend cap set on the key Account
-			// (its id), in USD a day, a month or in all; none, or an
-			// amount of 0, takes it off
+			// (its id), in USD a day, a month or in all (or in CNY, its USD
+			// worked out when it is saved); none, or an amount of 0, takes
+			// it off
 			Spend *provider.SpendCap `json:"spend"`
 			// Balance, for keyownbalance: the balance typed for the key
 			// Account (its id), counted from now, in USD or, with Currency
@@ -2782,6 +2791,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			if req.MediaAPI != nil {
 				in.MediaAPI = *req.MediaAPI
 			}
+			if req.QuotaGroups != nil {
+				in.QuotaGroups = *req.QuotaGroups
+			}
 			in.SecretAccessKey = strings.TrimSpace(in.SecretAccessKey)
 			in.SessionToken = strings.TrimSpace(in.SessionToken)
 			var old *provider.Provider
@@ -3137,6 +3149,9 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 					if req.MediaAPI == nil {
 						in.MediaAPI = old.MediaAPI
 					}
+					if req.QuotaGroups == nil {
+						in.QuotaGroups = old.QuotaGroups
+					}
 				}
 				// the Base URL's API, as picked in the editor; a save that
 				// doesn't say keeps it
@@ -3383,8 +3398,8 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 		case "keyspendcap":
 			var c *provider.SpendCap
-			if req.Spend != nil && req.Spend.USD > 0 {
-				c = &provider.SpendCap{USD: req.Spend.USD, Period: req.Spend.Period}
+			if req.Spend != nil && (req.Spend.USD > 0 || req.Spend.CNY != nil) {
+				c = &provider.SpendCap{USD: req.Spend.USD, CNY: req.Spend.CNY, Period: req.Spend.Period, Monthly: req.Spend.Monthly}
 			}
 			if err := provider.SetKeySpendCap(in.ID, req.Account, c); err != nil {
 				fail(rw, err)
@@ -3684,8 +3699,14 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 			defer cancel()
-			amount, ok, err := provider.Balance(ctx, q)
+			if req.QuotaGroups != nil {
+				q.QuotaGroups = provider.NormalQuotaGroups(*req.QuotaGroups)
+			}
+			amount, ok, groups, err := provider.BalanceWithGroups(ctx, q)
 			out := map[string]any{"ok": ok, "amount": amount}
+			if len(groups) > 0 {
+				out["groups"] = groups
+			}
 			if err != nil {
 				out["error"] = err.Error()
 			}
@@ -3837,9 +3858,11 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/login/usage", func(rw http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 		defer cancel()
-		// and each account's daily check-in, for its row's Check in now
+		// and each account's daily check-in, for its row's Check in now,
+		// and when each window began, for the time gone by on its meter
+		// (fysly on X)
 		agent := r.URL.Query().Get("agent")
-		writeJSON(rw, provider.LoginCheckins(agent, provider.WithCapped(provider.LoginUsageShown(ctx, agent))))
+		writeJSON(rw, provider.LoginCheckins(agent, provider.WithWindowStartsOf(provider.WithCapped(provider.LoginUsageShown(ctx, agent)), usage.Clock())))
 	})
 	// Switching the account an agent is signed in to, among those magpie
 	// remembers, and forgetting one.
