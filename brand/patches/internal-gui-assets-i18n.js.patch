@@ -1,8 +1,8 @@
 diff --git a/internal/gui/assets/i18n.js b/internal/gui/assets/i18n.js
-index 2cad12479..988fb30b2 100644
+index 4f4a1a4ad..1e8312ef7 100644
 --- a/internal/gui/assets/i18n.js
 +++ b/internal/gui/assets/i18n.js
-@@ -21565,10 +21565,21 @@ function dateFmt(opts) {
+@@ -24300,10 +24300,21 @@ function dateFmt(opts) {
    return f;
  }
  
@@ -24,8 +24,8 @@ index 2cad12479..988fb30b2 100644
 +  return brandText(out);
  }
  
- // tNotice is an agent's advice after a change (state.notice) in the
-@@ -21579,8 +21590,8 @@ function t(s, vars) {
+ // winWord is a window's name in the reader's language. A word with a
+@@ -24320,8 +24331,8 @@ function winWord(s) { return I18N[locale]?.["window: " + s] ?? t(s); }
  // advice) reads as given.
  let noticeRes;
  function tNotice(s) {
@@ -36,7 +36,7 @@ index 2cad12479..988fb30b2 100644
    noticeRes ??= NOTICES.map((en) => {
      const parts = en.split(/\{(\w+)\}/), names = [];
      let re = "";
-@@ -21600,7 +21611,7 @@ function tNotice(s) {
+@@ -24341,7 +24352,7 @@ function tNotice(s) {
        const m = n.re.exec(rest);
        if (m && (!hit || m[0].length > hit.m[0].length || (m[0].length === hit.m[0].length && n.fixed > hit.n.fixed))) hit = { n, m };
      }
