@@ -868,6 +868,21 @@ func savedAgain(provider, account string) {
 	tellChanged()
 }
 
+// addedOrRemoved is changedBy(true) for the host's word that the account
+// at key of the plugin provider named was signed in to or out of: one
+// signed in to is asked its list (listScope.ask), though its provider
+// acts only when asked (ListingAskedOnly). A sign-out asks the provider's
+// other accounts nothing.
+func addedOrRemoved(provider, account string) {
+	var ask []string
+	filememo.Look(AuthPath())
+	if _, ok := authRaw()[account]; ok && provider != "" {
+		ask = append(ask, provider)
+	}
+	forgetListing(true, nil, ask...)
+	tellChanged()
+}
+
 func tellChanged() {
 	changedNow()
 	onChangeMu.Lock()
@@ -911,7 +926,14 @@ func tell(f func()) {
 // as they are now. A host answering calls (a reply streaming, a sign-in
 // waiting for its browser) finishes them first, while the calls made
 // from now on go to the new one: a plugin updating never cuts a reply.
-func Restart() {
+func Restart() { RestartFor() }
+
+// RestartFor is Restart for a change of the plugins in specs alone (an
+// install, an update, a removal, a switch): the next listing asks only
+// their providers, and every other plugin's keep the lists they told
+// (listScope). No spec is every plugin, as Restart. Each update had
+// every plugin listed again, every vendor asked.
+func RestartFor(specs ...string) {
 	// the next host loads the plugins as they are now: what this magpie
 	// installed is not another magpie's change (checkList)
 	seeList(true)
@@ -922,7 +944,11 @@ func Restart() {
 	if h != nil {
 		h.retire()
 	}
-	changed()
+	if len(specs) == 0 {
+		specs = nil
+	}
+	forgetListing(false, specs)
+	tellChanged()
 }
 
 // retireWait is how long a retired host may go on answering its calls.
@@ -1527,7 +1553,7 @@ func (h *host) dispatch(m message) {
 			if m.Again {
 				savedAgain(m.Provider, m.Account)
 			} else {
-				changedBy(true)
+				addedOrRemoved(m.Provider, m.Account)
 			}
 		case "recovered":
 			// the host read plugin-auth.json from its last good
