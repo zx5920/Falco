@@ -154,6 +154,13 @@ type Model struct {
 	// A client's request on one of them is relayed there as it was sent,
 	// not translated to the model's own API (gaubeebangeel on X).
 	Also []string `json:"also,omitempty"`
+	// Former are the ids the plugin listed this model by before (m.former):
+	// a model it lists once with its efforts as variants where it listed
+	// one model for each effort (agy-tui's claude-opus-5-5 for its -low and
+	// -high, baranwang on X). A pick, a routing group's member, an agent's
+	// setting or a key's list naming one is this model's, and a request
+	// for one still reaches the plugin's fetch under that id.
+	Former []string `json:"former,omitempty"`
 }
 
 // Provider is a provider a plugin signs in to.
@@ -215,6 +222,12 @@ type Provider struct {
 	AuthType      string  `json:"authType"`
 	AccountID     string  `json:"accountId"`
 	Models        []Model `json:"models"`
+	// ListKept says Models are the last good list, kept because this
+	// answer fell back (keepListed). The relist loop asks soon once, then
+	// leaves a plugin that keeps falling back on its normal interval.
+	// Never written: an answer kept so lists the same as the one before,
+	// with no change to tell (sameList).
+	ListKept bool `json:"-"`
 	// FellBack says the plugin's models hook couldn't fetch its vendor's
 	// list and gave the default one back.
 	FellBack bool `json:"fellBack,omitempty"`
@@ -377,6 +390,7 @@ type Account struct {
 	// Models are the ids of the provider's models this account has, when
 	// the provider has more than one account; none, it has them all.
 	Models    []string `json:"models,omitempty"`
+	ListKept  bool     `json:"-"` // the last good list, kept as Provider.ListKept says
 	FellBack  bool     `json:"fellBack,omitempty"`
 	ListError string   `json:"listError,omitempty"`
 }
@@ -414,6 +428,12 @@ var (
 	// provScope is what the next listing asks, gathered from the
 	// invalidations since the last one (listScope)
 	provScope listScope
+	// provKeptAt is when provCache was kept: plugin-providers.json's
+	// time once this magpie wrote it, else when the list was kept. A
+	// file another magpie wrote later is its newer listing
+	// (listedElsewhere); one from before is no news, its own write
+	// having failed (a rename Windows refused) or not.
+	provKeptAt time.Time
 )
 
 // listScope is what a listing asks of the plugins. Its zero value asks
@@ -581,14 +601,20 @@ func listFailed(provider, key string) bool {
 func Providers(ctx context.Context) ([]Provider, error) { return ProvidersAsking(ctx) }
 
 // ProvidersAsking is Providers asking the providers in ids too, though
-// they act only when asked: the user's Fetch models or Refresh of one.
+// they act only when asked: the user's Fetch models or Refresh of one. On
+// a ctx of the user's refresh (UserRefresh), the models hooks of the
+// providers in ids are told refresh: true.
 func ProvidersAsking(ctx context.Context, ids ...string) ([]Provider, error) {
 	provMu.Lock()
 	epoch, scope := provEpoch, listScope{}
 	scope.widen(nil, nil, append(slices.Collect(maps.Keys(provScope.ask)), ids...))
 	provMu.Unlock()
+	args := listingArgs(scope)
+	if userRefresh(ctx) && len(ids) > 0 {
+		args["refresh"] = slices.Compact(slices.Sorted(slices.Values(ids)))
+	}
 	var ps []Provider
-	if err := Call(ctx, "providers", listingArgs(scope), &ps); err != nil {
+	if err := Call(ctx, "providers", args, &ps); err != nil {
 		return nil, err
 	}
 	ps = commitProviders(ps, nil)
@@ -598,6 +624,27 @@ func ProvidersAsking(ctx context.Context, ids ...string) ([]Provider, error) {
 	}
 	provMu.Unlock()
 	return ps, nil
+}
+
+// refreshKey marks a context as the user's own refresh (UserRefresh).
+type refreshKey struct{}
+
+// UserRefresh is ctx marked as the user's own refresh of model lists:
+// the editor's Fetch models, `magpie provider refresh <id>`, and the
+// Refresh of every list (provider.RefreshLists: /api/sync, `magpie
+// sync`). A plugin that keeps its list and asks its vendor again only
+// when told (Antigravity's agy-cli, agy-tui and antigravity) is told
+// refresh: true through it; a listing magpie begins itself (a start's,
+// the hourly one, a new provider's first) never tells it, or the idle
+// traffic Google bans for would be back.
+func UserRefresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refreshKey{}, true)
+}
+
+// userRefresh is whether ctx is the user's own refresh (UserRefresh).
+func userRefresh(ctx context.Context) bool {
+	v, _ := ctx.Value(refreshKey{}).(bool)
+	return v
 }
 
 // commitProviders keeps ps for Cached and on disk, with a list a plugin
@@ -625,6 +672,7 @@ func keepProviders(ps []Provider, epoch *uint64) (kept, before []Provider) {
 	ps = keepUnloaded(ps, provCache)
 	was := provCache
 	provCache, provGood, provTried = ps, true, true
+	provKeptAt = time.Now()
 	if epoch != nil {
 		provScope.listed()
 	}
@@ -638,7 +686,13 @@ func keepProviders(ps []Provider, epoch *uint64) (kept, before []Provider) {
 				_ = json.Unmarshal(kept, &was)
 			}
 		}
-		_ = writeWhole(providersPath(), b)
+		if writeWhole(providersPath(), b) == nil {
+			if st, err := os.Stat(providersPath()); err == nil {
+				provMu.Lock()
+				provKeptAt = st.ModTime()
+				provMu.Unlock()
+			}
+		}
 	}
 	if err != nil || !sameList(was, b) {
 		listed()
@@ -903,6 +957,7 @@ func keepListed(ps, last []Provider) []Provider {
 		}
 		if p.FellBack && !l.FellBack && len(l.Models) > 0 {
 			ps[i].Models, ps[i].FellBack, ps[i].ListError = l.Models, false, ""
+			ps[i].ListKept = true
 			// the first account's list is the provider's: it is kept with it
 			if len(ps[i].Accounts) > 0 && ps[i].Accounts[0].Models == nil {
 				ps[i].Accounts[0].FellBack, ps[i].Accounts[0].ListError = false, ""
@@ -915,6 +970,7 @@ func keepListed(ps, last []Provider) []Provider {
 			for _, b := range l.Accounts {
 				if b.Key == a.Key && !b.FellBack && len(b.Models) > 0 {
 					ps[i].Accounts[j].Models, ps[i].Accounts[j].FellBack, ps[i].Accounts[j].ListError = b.Models, false, ""
+					ps[i].Accounts[j].ListKept = true
 				}
 			}
 		}
@@ -970,11 +1026,63 @@ func keepUnloaded(ps, last []Provider) []Provider {
 	return ps
 }
 
+// keepListedMeanwhile is what checkList keeps for Cached while the host,
+// started again with the plugins as they are now, lists them: the list
+// kept here, with what another magpie listed since it (listedElsewhere)
+// over it. checkList forgot the list kept here and left Cached the file
+// alone, so whenever the file was missing, unreadable or older than the
+// list (a write Windows refused), a plugin's models left /v1/models, the
+// agents' lists and the pickers until the listing was in, though a
+// request to one was still answered (#7863: two of a plugin's models
+// gone for minutes on Windows as plugins updated in the background). A
+// plugin removed or switched off leaves at once all the same: Cached
+// gives nothing of a plugin plugins.json doesn't have on, and the next
+// listing keeps nothing of one not installed (keepUnloaded).
+func keepListedMeanwhile() {
+	// no listing is kept meanwhile, as it would be lost under this one
+	provWriteMu.Lock()
+	defer provWriteMu.Unlock()
+	provMu.Lock()
+	last, at := provCache, provKeptAt
+	provMu.Unlock()
+	if last == nil {
+		return // nothing kept here: Cached reads the file
+	}
+	saved, mod, ok := listedElsewhere(at)
+	if !ok {
+		return
+	}
+	// a list the other magpie's plugin fell back to is the one told
+	// here, and a plugin it had none of keeps what it listed here
+	ps := keepUnloaded(keepListed(saved, last), last)
+	provMu.Lock()
+	provCache, provKeptAt = ps, mod
+	provMu.Unlock()
+}
+
+// listedElsewhere is plugin-providers.json, and when it was written, when
+// another magpie wrote it after at: false when it was written before (this
+// magpie's own list, or an older one its write didn't replace), is missing
+// or can't be read. What it gives is its own to change.
+func listedElsewhere(at time.Time) ([]Provider, time.Time, bool) {
+	st, err := os.Stat(providersPath())
+	if err != nil || !st.ModTime().After(at) {
+		return nil, time.Time{}, false
+	}
+	b, err := steady.ReadFile(providersPath())
+	var ps []Provider
+	if err != nil || json.Unmarshal(b, &ps) != nil || ps == nil {
+		return nil, time.Time{}, false
+	}
+	return ps, st.ModTime(), true
+}
+
 // UseCached is for tests: Cached answers with ps, as though the plugins
 // had just been asked, without Bun; nil forgets them.
 func UseCached(ps []Provider) {
 	provMu.Lock()
 	provCache, provGood, provTried = ps, ps != nil, ps != nil
+	provKeptAt = time.Now()
 	// a refresh in flight began under what this replaces: what it read
 	// must not go over it
 	provEpoch++
@@ -1876,7 +1984,7 @@ func AccountCalls(ctx context.Context, provider, account string, since time.Time
 
 // AccountUsage asks the plugin for account's usage of provider.
 func AccountUsage(ctx context.Context, provider, account string) (Usage, error) {
-	return accountUsage(ctx, provider, account, false)
+	return accountUsage(ctx, provider, account, false, false)
 }
 
 // AccountUsagePrintOnly is AccountUsage with printOnly in the hook's
@@ -1884,14 +1992,27 @@ func AccountUsage(ctx context.Context, provider, account string) (Usage, error) 
 // or agy's TUI (plugins#1824). magpie asks so for the one reading of agy's
 // usage the user asks for; a plugin that doesn't know it reads as usual.
 func AccountUsagePrintOnly(ctx context.Context, provider, account string) (Usage, error) {
-	return accountUsage(ctx, provider, account, true)
+	return accountUsage(ctx, provider, account, true, false)
 }
 
-func accountUsage(ctx context.Context, provider, account string, printOnly bool) (Usage, error) {
+// AccountUsageAsked is AccountUsagePrintOnly with asked in the hook's
+// options too: the user started this read (a refresh they pressed or
+// ran), not magpie by itself. agy-cli lets agy renew an ended sign-in
+// then, which can open Google's sign-in page, and never on a read magpie
+// makes by itself (plugins#1923). A plugin that doesn't know it reads as
+// usual.
+func AccountUsageAsked(ctx context.Context, provider, account string) (Usage, error) {
+	return accountUsage(ctx, provider, account, true, true)
+}
+
+func accountUsage(ctx context.Context, provider, account string, printOnly, asked bool) (Usage, error) {
 	var u Usage
 	params := map[string]any{"provider": provider, "account": account, "proxy": proxyOf(ctx)}
 	if printOnly {
 		params["printOnly"] = true
+	}
+	if asked {
+		params["asked"] = true
 	}
 	err := Call(ctx, "usage", params, &u)
 	return u, err
