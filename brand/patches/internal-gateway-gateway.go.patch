@@ -1,8 +1,8 @@
 diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
-index 183e38e10..c75c8dc3a 100644
+index da1ac35cd..c6c6a5a20 100644
 --- a/internal/gateway/gateway.go
 +++ b/internal/gateway/gateway.go
-@@ -1199,13 +1199,31 @@ func (s *Server) shutdownServer(srv *http.Server, c context.Context) {
+@@ -1251,13 +1251,31 @@ func (s *Server) shutdownServer(srv *http.Server, c context.Context) {
  // Handler routes the client APIs.
  func (s *Server) Handler() http.Handler {
  	mux := s.routes()
@@ -14,8 +14,8 @@ index 183e38e10..c75c8dc3a 100644
  	// agent's Retry-After is bounded on the way out (retryCapped); a
  	// caller the gateway is shared with isn't told how it was routed
  	// (routingUntold)
--	return socketEntry(s.dumpFirst(retryCapped(s.counted(headerLogged(holdCatalog(corsGuard(callerGuard(routingUntold(readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(keptBodyRequests(keyLimited(agentHeld(s.keySessions(mux, s.keySlots(mux, mux)))))))))))))))))
-+	h := socketEntry(s.dumpFirst(retryCapped(s.counted(headerLogged(holdCatalog(corsGuard(callerGuard(routingUntold(readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(keptBodyRequests(keyLimited(agentHeld(s.keySessions(mux, s.keySlots(mux, mux)))))))))))))))))
+-	return socketEntry(s.dumpFirst(retryCapped(s.counted(headerLogged(holdCatalog(corsGuard(callerGuard(routingUntold(readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(keptBodyRequests(keyLimited(remoteHeld(agentHeld(s.keySessions(mux, s.keySlots(mux, mux))))))))))))))))))
++	h := socketEntry(s.dumpFirst(retryCapped(s.counted(headerLogged(holdCatalog(corsGuard(callerGuard(routingUntold(readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(keptBodyRequests(keyLimited(remoteHeld(agentHeld(s.keySessions(mux, s.keySlots(mux, mux))))))))))))))))))
 +	return legacyPaths(h)
 +}
 +
