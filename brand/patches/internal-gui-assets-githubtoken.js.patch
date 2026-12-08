@@ -1,0 +1,14 @@
+diff --git a/internal/gui/assets/githubtoken.js b/internal/gui/assets/githubtoken.js
+index d45b3c0d3..b8e51b11b 100644
+--- a/internal/gui/assets/githubtoken.js
++++ b/internal/gui/assets/githubtoken.js
+@@ -39,7 +39,6 @@ window.renderGitHubToken = function renderGitHubToken(s) {
+   save.onclick = () => { const v = i.value.trim(); if (!v) return i.focus(); set(v); };
+   i.oninput = () => { githubTokenDraft = i.value; };
+   i.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") save.onclick(); };
+-  const get = el("button", "link", t("Create one ↗"));
+-  get.onclick = () => api("open", { url: "https://github.com/settings/tokens/new?description=kestrel" }).catch(() => {});
+-  val.append(i, get, save);
++  // the page that makes one is not linked: no external entry point here
++  val.append(i, save);
+ };

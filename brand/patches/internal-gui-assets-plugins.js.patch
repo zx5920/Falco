@@ -1,9 +1,9 @@
 diff --git a/internal/gui/assets/plugins.js b/internal/gui/assets/plugins.js
-index d9b7f8718..d1554c48e 100644
+index ef4fdc5bb..c1bd92ecc 100644
 --- a/internal/gui/assets/plugins.js
 +++ b/internal/gui/assets/plugins.js
-@@ -31,6 +31,23 @@
-   let checked = null;    // ...and what it said: { at, by: spec → check }
+@@ -32,6 +32,23 @@
+   let upProg = 0;        // Update all: the share of its plugins done (watchUpdate)
    let shown = "";
  
 +  // what a plugin says of itself can name the project kestrel was built
@@ -26,7 +26,7 @@ index d9b7f8718..d1554c48e 100644
    const SEARCH = "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3";
    const DOWN = "M8 3v7.5 M4.8 7.6 8 10.8l3.2-3.2 M3.5 13h9";
    const STAR = "M8 2.5l1.8 3.7 4 .6-2.9 2.8.7 4L8 11.7l-3.6 1.9.7-4L2.2 6.8l4-.6z";
-@@ -692,6 +709,7 @@
+@@ -724,6 +741,7 @@
        meta.append(b);
      }
      c.append(top, sum, meta);
@@ -34,7 +34,7 @@ index d9b7f8718..d1554c48e 100644
      c.onclick = () => detail(l);
      c.onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); detail(l); } };
      return c;
-@@ -789,7 +807,7 @@
+@@ -821,7 +839,7 @@
      if (l.community) {
        const v = el("span", "pm-verified");
        v.append(glyph(SHIELD, 11, 1.5), el("span", "", t("kestrel community")));
@@ -43,7 +43,7 @@ index d9b7f8718..d1554c48e 100644
        by.append(v);
        return by;
      }
-@@ -1144,6 +1162,9 @@
+@@ -1176,6 +1194,9 @@
  
    function drawBody() {
      if (!body) return;
@@ -53,7 +53,7 @@ index d9b7f8718..d1554c48e 100644
      const key = tab + (query ? ":q" : "");
      body.classList.toggle("enter", shown !== key);
      shown = key;
-@@ -1226,13 +1247,8 @@
+@@ -1258,13 +1279,8 @@
      const box = el("div", "pm-foot");
      const trust = el("p", "pm-trust");
      trust.append(glyph(SHIELD, 12, 1.5), el("span", "", t("A plugin is someone else's code with your sign-in or your requests: install the ones you trust.")));
@@ -69,7 +69,7 @@ index d9b7f8718..d1554c48e 100644
      discoverFooter = box;
      discoverFooterLang = language;
      return box;
-@@ -1993,18 +2009,8 @@
+@@ -2040,18 +2056,8 @@
      import("./pluginupdates.js").then(() => pmAuto(fact, l.package, { entryOf, refresh, isPath, check: checkUpdates, busy: () => checking || busy.size, whyText }), () => {});
      main.append(facts);
      const links = el("div", "pm-links");
@@ -90,7 +90,7 @@ index d9b7f8718..d1554c48e 100644
      const like = local ? null : window.pmCounts?.like(l.package, () => { const e = entryOf(l.package); return !!e && !e.off; });
      if (like) links.append(like);
      main.append(links);
-@@ -2021,6 +2027,10 @@
+@@ -2068,6 +2074,10 @@
      main.append(l.note || "");
      if (l.replaces) main.append(el("p", "pm-note", t("kestrel's own sign-in to this subscription is deprecated: this plugin takes its place, and accounts signed in there move to it.")));
      const readme = el("div", "pm-readme");
@@ -101,7 +101,7 @@ index d9b7f8718..d1554c48e 100644
      const pageKey = l.package + "\n" + (document.documentElement.lang || "en");
      const had = pages.get(pageKey);
      const day = (p) => {
-@@ -2044,6 +2054,7 @@
+@@ -2091,6 +2101,7 @@
      // outside Providers (#3779)
      confirmAsk = ed;
      openModal(ed);
