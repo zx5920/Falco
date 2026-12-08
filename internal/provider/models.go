@@ -126,7 +126,9 @@ func (p Provider) listed() []catalog.Model {
 		if p.ID == "devin" { // with the variants the user picked
 			return withDevinContexts(devinCollapse(known, nil, p.Models))
 		}
-		return known
+		// named as a fetched list is: Codex's "GPT-6.2-Sol" as OpenAI
+		// names it, a plugin's bare ids by the model's name
+		return catalog.Named(known)
 	}
 	if p.defaultPlanCatalog() != "" {
 		if ms := p.planModels(nil); len(ms) > 0 {
@@ -359,10 +361,12 @@ func (p Provider) liveAll() ([]catalog.Model, bool) {
 	return l.ms, l.ok
 }
 
-// Listed is a provider RefreshLists asked, and how many models it listed.
+// Listed is a provider RefreshLists asked, how many models it listed,
+// and how its list differs from the one before (nil on a first fetch).
 type Listed struct {
 	ID     string
 	Models int
+	Change *ListChange
 }
 
 // refreshEach is how long RefreshLists waits for each provider's list.
@@ -382,11 +386,12 @@ func RefreshLists(ctx context.Context) []Listed {
 		if !p.Ready() || p.Off || p.ListsOff() {
 			continue
 		}
+		before, had := p.ListedIDs()
 		c, cancel := context.WithTimeout(ctx, refreshEach)
 		ms, err := p.Fetch(c)
 		cancel()
 		if err == nil {
-			out = append(out, Listed{p.ID, len(ms)})
+			out = append(out, Listed{p.ID, len(ms), p.ListChangeSince(before, had)})
 		}
 	}
 	return out
@@ -3554,6 +3559,31 @@ func entryPricerAt(st settings.Settings, find func(string) (Group, []Member, boo
 	}
 }
 
+// ServedPricesAt are the prices of the models the providers serve, at at,
+// one for each model that has a price at all (a routing group is its
+// members): what a request whose model can't be priced may cost at most.
+// A gateway key's cost cap holds such a request at the highest of them
+// (budget.holdPrice, #8933). Kept across requests that hold the catalog
+// (keptOf), for up to keptFor: a rate window that opens meanwhile is seen
+// by the next build.
+func ServedPricesAt(at time.Time) []catalog.Price {
+	return heldOf("served prices", func() []catalog.Price {
+		return keptOf("served prices", func() []catalog.Price {
+			s, all := settings.Load(), sharedAll() // priceIn only reads them
+			var out []catalog.Price
+			for _, e := range providerEntries() {
+				if e.Group != "" || e.Provider == nil {
+					continue
+				}
+				if pr, ok := priceIn(s, all, e.Provider.ID, e.Model, at); ok {
+					out = append(out, pr)
+				}
+			}
+			return slices.Clip(out)
+		})
+	})
+}
+
 // AgentPricer is EntryPricer for the model list magpie writes into an
 // agent's own config (Pi's, omp's, OpenCode's cost): a group whose
 // members cost the same is priced as EntryPricer prices it, and one whose
@@ -3937,6 +3967,10 @@ type Entry struct {
 	// By is the provider a remote magpie's list names as serving the
 	// model there, the first in a chain of magpies (catalog.Model's)
 	By string `json:"-"`
+	// Local is the logo of the server on one of the user's computers
+	// that runs a remote magpie's model there, as its list said
+	// (catalog.Model's; LocalServer)
+	Local string `json:"-"`
 	// Cards and CardsTold are, for one of a remote magpie's routing
 	// groups, the provider paths there of its members' quota cards, as
 	// its list said them (catalog.Model's)
@@ -4114,6 +4148,7 @@ func groupsKeeping(entries []Entry) map[string][]Group {
 		return nil
 	}
 	out := map[string][]Group{}
+	find := entriesBy(entries)
 	for _, g := range groupsIn(entries) {
 		if !g.Unlists || g.Hidden || g.Disabled {
 			continue
@@ -4123,8 +4158,20 @@ func groupsKeeping(entries []Entry) map[string][]Group {
 				continue
 			}
 			model, _ := memberEffortIn(entries, id)
-			if p, m, ok := resolveIn(entries, model); ok && !slices.ContainsFunc(out[p.ID+"/"+m], func(o Group) bool { return o.ID == g.ID }) {
-				out[p.ID+"/"+m] = append(out[p.ID+"/"+m], g)
+			var key string
+			var ok bool
+			if pid, mod, hasSlash := strings.Cut(model, "/"); hasSlash {
+				if j := find(pid, mod); j >= 0 && entries[j].ID == model {
+					key, ok = entries[j].ID, true
+				}
+			}
+			if !ok {
+				if p, m, rok := resolveIn(entries, model); rok {
+					key, ok = p.ID+"/"+m, true
+				}
+			}
+			if ok && !slices.ContainsFunc(out[key], func(o Group) bool { return o.ID == g.ID }) {
+				out[key] = append(out[key], g)
 			}
 		}
 	}
@@ -4303,7 +4350,7 @@ func heldOffEntries() []Entry {
 // entriesOf is the catalog of the providers of, less the models off reports.
 func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry {
 	var out []Entry
-	s := settings.Load()
+	s := settings.Shared()
 	gone := retiredNow() // its vendor said it is retired (retired.go)
 	for _, p := range All() {
 		if !of(p) || p.DecideOnly() { // a dedicated decision API only routes
@@ -4394,7 +4441,7 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 		e.Plain = m.Plain
 	}
 	if p.IsRemoteMagpie() {
-		e.By, e.Cards, e.CardsTold = m.By, m.Cards, m.CardsTold
+		e.By, e.Local, e.Cards, e.CardsTold = m.By, m.Local, m.Cards, m.CardsTold
 	}
 	// a model that thinks still does with the levels the user kept or
 	// none at all; one its source says nothing of thinks as most of the

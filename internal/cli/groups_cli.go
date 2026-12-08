@@ -57,6 +57,9 @@ const groupUsage = `usage:
                                           fast=<m1>[,m2…] (the models sent in their vendor's fast mode; empty for none),
                                           ultra=<m1>[,m2…] (those of them sent in the faster Ultrafast mode of a ChatGPT
                                           account that offers it, priority otherwise; each is made fast too; empty for none),
+                                          speed=fast|ultrafast|standard (the group's own: every model with a fast mode
+                                          and none of its own above is sent at it; standard, the default, leaves it to the agent),
+                                          standard=<m1>[,m2…] (the models left at the agent's own speed whatever speed= says),
                                           weight=<m1>=<n>[,m2=<n>…] (each model's share under routing=weight,
                                           1 to 1000; a model not named keeps its own, 1 by default; empty for all 1),
                                           listed=no (its models leave the lists agents see, offered through the
@@ -84,7 +87,8 @@ const groupUsage = `usage:
                                           you don't have goes to the same model from a provider you have, or is
                                           left out; --over <id> replaces that group (the author's newer version)
   magpie group rm <id>…                   remove groups (one magpie found is hidden instead)
-  magpie group restore <id>               bring back a group magpie found that you removed
+  magpie group restore <id>               bring back a group magpie found that you removed, or give one you
+                                          changed back to magpie (your version stays in its history)
   magpie group auto [on|off]              whether magpie finds groups on its own (on by default); off, none is
                                           listed or served — yours, and found ones you changed, stay — and an
                                           agent set to one is moved to its model from one provider; on brings
@@ -651,6 +655,21 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 				}
 				g.SetMemberTier(id, "ultrafast")
 			}
+		case "speed":
+			// the group's own: each member with a fast mode and no speed
+			// of its own sent at it (connor_yang on Discord)
+			g.Speed, err = provider.CleanSpeed(v)
+		case "standard":
+			// the members sent as the agent asks whatever speed= says
+			g.Standard = nil
+			for _, m := range splitIDs(v, inGroup(g.Members)) {
+				m, _ = provider.MemberFast(m)
+				id, perr := pickMember(g.Members, m)
+				if perr != nil {
+					return perr
+				}
+				g.SetMemberTier(id, provider.SpeedStandard)
+			}
 		case "weight", "weights":
 			// each member's share when the group routes by weight (#1910):
 			// those named, the rest kept; empty for every one 1 again
@@ -691,7 +710,7 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 				g.Review, err = pickMember(g.Members, v)
 			}
 		default:
-			return fmt.Errorf("unknown field %q (fields: name, note, models, models+, models-, routing, pick, review, stays, context, levels, family, effort, classifier, intent-sure, classify-prompt, classify-image, fast, weight, listed; magpie group help)", k)
+			return fmt.Errorf("unknown field %q (fields: name, note, models, models+, models-, routing, pick, review, stays, context, levels, family, effort, classifier, intent-sure, classify-prompt, classify-image, fast, ultra, speed, standard, weight, listed; magpie group help)", k)
 		}
 		if err != nil {
 			return err
@@ -779,6 +798,9 @@ func groupCmd(args []string) error {
 		if len(rest) == 0 || strings.Contains(rest[0], "=") {
 			return fmt.Errorf("magpie group add <name> models=<m1>[,m2…] [routing=…] [stays=…]\n\n%s", groupUsage)
 		}
+		if err := notFlag(rest[0], "a name"); err != nil {
+			return err
+		}
 		verb := "added"
 		if slices.ContainsFunc(provider.Groups(), func(o provider.Group) bool {
 			return !o.Hidden && strings.EqualFold(o.Name, strings.TrimSpace(rest[0])) && !slices.ContainsFunc(rest[1:], func(kv string) bool { return strings.HasPrefix(kv, "id=") })
@@ -834,6 +856,11 @@ func groupCmd(args []string) error {
 	case "copy", "duplicate", "dup", "clone":
 		if len(rest) < 1 {
 			return fmt.Errorf("magpie group copy <id> [name]")
+		}
+		for _, w := range rest[1:] {
+			if err := notFlag(w, "a name"); err != nil {
+				return err
+			}
 		}
 		src, err := findGroup(rest[0])
 		if err != nil {
@@ -1017,7 +1044,15 @@ func restoreGroup(ref string) (provider.Group, error) {
 		return g, err
 	}
 	if !g.Hidden {
-		return g, fmt.Errorf("%s isn't removed", g.ID)
+		if strings.HasPrefix(g.ID, "auto-") && !g.Auto {
+			// a found group the user changed: magpie's again, the one it
+			// finds now (their version stays in its history)
+			if err := provider.RefindGroup(g.ID); err != nil {
+				return g, err
+			}
+			return findGroup(g.ID)
+		}
+		return g, fmt.Errorf("%s isn't removed or changed", g.ID)
 	}
 	if err := provider.ShowGroup(g.ID); err != nil {
 		return g, err
@@ -1300,7 +1335,8 @@ func groups() error {
 			model, _ := provider.MemberEffort(id)
 			_, served := servedEntry(names, model)
 			picked := g.Routing == provider.Manual && id == g.Picked()
-			if served && (picked || g.Routing != provider.Manual) {
+			// one switched off in the group is asked no more (#8881)
+			if served && (picked || g.Routing != provider.Manual && !g.IsOff(id)) {
 				ready = true
 			}
 			shown := typedMember(g, id)
@@ -1376,6 +1412,9 @@ func showGroup(g provider.Group) error {
 		kv("routing", routingName(g.Routing))
 	}
 	kv("stays", staysName(g.Affinity))
+	if g.Speed != "" {
+		kv("speed", strings.Replace(g.Speed, provider.SpeedFast, "fast", 1)+muted.Render("  each model with a fast mode and no speed of its own; speed=standard leaves it to the agent"))
+	}
 	if g.Review != "" {
 		kv("review", g.Review+muted.Render("  checks the others' final answers; review=none turns it off"))
 	}
@@ -1397,6 +1436,8 @@ func showGroup(g provider.Group) error {
 				l += " · ultrafast"
 			} else if g.IsFast(id) {
 				l += " · fast"
+			} else if g.Speed != "" && slices.Contains(g.Standard, id) {
+				l += " · standard"
 			}
 			if g.Routing == provider.Weighted {
 				l += fmt.Sprintf(" · weight %d", g.MemberWeight(id))

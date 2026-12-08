@@ -2,14 +2,17 @@ package gateway
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/provider"
 )
@@ -218,5 +221,215 @@ func TestOpenCodeGoRefusedFreeModelAskedAtZenWithTheKey(t *testing.T) {
 		if refuse && (a[2].auth != "Bearer public" || a[2].apiKey != "" && a[2].apiKey != "public" || a[2].url != a[1].url) {
 			t.Errorf("signed out again with %+v", a[2])
 		}
+	}
+}
+
+// CorrectRoad on X again (v0.1.5573): group/deepseek-v4-1-flash, whose one
+// member is DeepSeek V4.1 Flash Free on an OpenCode Go key, answered 429
+// insufficient_quota "OpenCode Go: Free usage limit reached. Free models
+// work in OpenCode …". A group's pick takes the same way as the model
+// asked by name: once to Zen's free tier, with the user's Go key, and the
+// agent gets Zen's own 429 with Zen's words. The later asks magpie holds
+// until Zen's Retry-After say the same words. A free-limit rest is not
+// kept across the update's restart, so on v0.1.5573 that answer was Zen
+// refusing a request made with the key, not a rest left from "public".
+func TestZenFreeOnGoThroughAGroup(t *testing.T) {
+	const refusal = `{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"}}`
+	s, asked, _ := zenKeyServer(t, nil, func(string) (int, string) { return 429, refusal })
+	if err := provider.SaveGroup(provider.Group{ID: "deepseek-v4-1-flash", Name: "deepseek-v4-1-flash", Members: []string{"go/deepseek-v4.1-flash-free"}}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/chat/completions",
+		strings.NewReader(`{"model":"group/deepseek-v4-1-flash","stream":true,"messages":[{"role":"user","content":"hello"}]}`)))
+	a := asked()
+	if len(a) != 1 || a[0].url != "opencode.ai/inference/openai/v1/chat/completions" || a[0].auth != "Bearer sk-go-users-own" ||
+		!strings.Contains(a[0].body, `"model":"deepseek-v4.1-flash-free"`) {
+		var said []string
+		for _, x := range a {
+			said = append(said, x.url+" "+x.auth)
+		}
+		t.Fatalf("the group's member asked %q", said)
+	}
+	if rec.Code != 429 || !strings.Contains(rec.Body.String(), "Free usage limit reached. Free models work in OpenCode") {
+		t.Fatalf("answered %d %s", rec.Code, rec.Body)
+	}
+}
+
+// consoleFake is OpenCode's Console answering GET /api/v2/config with
+// providers, as it names the providers of a key's workspace, and what
+// it was asked with.
+func consoleFake(t *testing.T, providers string) func() []http.Header {
+	t.Helper()
+	var mu sync.Mutex
+	var got []http.Header
+	c := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.Header.Clone())
+		mu.Unlock()
+		if r.URL.Path != "/console/api/v2/config" || r.Header.Get("Authorization") != "Bearer sk-go-users-own" {
+			http.Error(w, `{"_tag":"Unauthorized"}`, 401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"providers":`+providers+`}`)
+	}))
+	t.Cleanup(c.Close)
+	t.Cleanup(provider.OpenCodeConsoleForTests(c.URL + "/console"))
+	return func() []http.Header { mu.Lock(); defer mu.Unlock(); return slices.Clone(got) }
+}
+
+// CorrectRoad on X (v0.1.5573): OpenCode 2.4.3's request to Zen's free
+// tier, which was served, carried x-opencode-org-id; magpie's, signed
+// with the Go key and refused 429 "Free usage limit reached", didn't.
+// OpenCode holding a key asks the Console's config with it and sends the
+// headers the Console gives its opencode provider. A Go key's request for
+// one of Zen's free models carries them too, the Console asked once for
+// the key; asked again signed out it carries none, as OpenCode signed out
+// asks no Console.
+func TestZenFreeOnGoCarriesTheConsolesOrg(t *testing.T) {
+	consoleAsked := consoleFake(t, `{"opencode":{"headers":{"x-opencode-org-id":"wrk_01FAKE","Authorization":"Bearer not-this","x-opencode-session":"not-this"}},"opencode-go":{"headers":{"x-go-only":"1"}}}`)
+	signedOut := false
+	s, asked, headers := zenKeyServer(t, nil, func(auth string) (int, string) {
+		if signedOut && auth != "Bearer public" {
+			return 401, `{"type":"error","error":{"type":"AuthError","message":"Invalid API key."}}`
+		}
+		return 200, "from zen"
+	})
+	for range 2 {
+		if rec := askGo(s, "deepseek-v4.1-flash-free"); rec.Code != 200 {
+			t.Fatalf("answered %d %s", rec.Code, rec.Body)
+		}
+	}
+	a, h := asked(), headers()
+	if len(a) != 2 {
+		t.Fatalf("asked %+v", a)
+	}
+	for i, x := range h {
+		if a[i].auth != "Bearer sk-go-users-own" || x.Get("x-opencode-org-id") != "wrk_01FAKE" ||
+			x.Get("x-go-only") != "" || strings.Contains(x.Get("x-opencode-session"), "not-this") {
+			t.Fatalf("request %d went %q with %v", i, a[i].auth, x)
+		}
+	}
+	c := consoleAsked()
+	if len(c) != 1 || c[0].Get("Accept") != "application/json" || !strings.HasPrefix(c[0].Get("User-Agent"), "opencode/latest/") {
+		t.Fatalf("the Console was asked %v", c)
+	}
+
+	// refused as a key, asked signed out: no Console's header goes
+	signedOut = true
+	n := len(asked())
+	if rec := askGo(s, "deepseek-v4.1-flash-free"); rec.Code != 200 {
+		t.Fatalf("answered %d %s", rec.Code, rec.Body)
+	}
+	a, h = asked()[n:], headers()[n:]
+	if len(a) != 2 || a[1].auth != "Bearer public" || h[0].Get("x-opencode-org-id") != "wrk_01FAKE" || h[1].Get("x-opencode-org-id") != "" {
+		t.Fatalf("asked %+v with %v", a, h)
+	}
+}
+
+// A Console that names no header for the key, or refuses it, adds none,
+// and the request goes as it did.
+func TestZenFreeOnGoConsoleSilent(t *testing.T) {
+	for _, providers := range []string{`{}`, `{"opencode":{"headers":{}}}`, `"not an object"`} {
+		consoleAsked := consoleFake(t, providers)
+		s, asked, headers := zenKeyServer(t, nil, func(string) (int, string) { return 200, "from zen" })
+		if rec := askGo(s, "deepseek-v4.1-flash-free"); rec.Code != 200 {
+			t.Fatalf("%s: answered %d %s", providers, rec.Code, rec.Body)
+		}
+		if a, h := asked(), headers(); len(a) != 1 || a[0].auth != "Bearer sk-go-users-own" || h[0].Get("x-opencode-org-id") != "" {
+			t.Fatalf("%s: asked %+v with %v", providers, a, h)
+		}
+		if len(consoleAsked()) != 1 {
+			t.Fatalf("%s: the Console was asked %d times", providers, len(consoleAsked()))
+		}
+	}
+}
+
+// askedWhere is where each request went and how it was signed, without its body.
+func askedWhere(a []goAsk) []string {
+	var s []string
+	for _, x := range a {
+		s = append(s, x.url+" "+x.auth)
+	}
+	return s
+}
+
+// CorrectRoad on X (v0.1.5592): OpenCode signed in to an account sends
+// Zen's free tier the account's access token and the org the Console
+// names for it, where magpie sent the Go key. Signed in to the account in
+// magpie, a free model goes so; a paid one keeps the key. Zen turning the
+// token away has it refreshed before the next request, and the request
+// asked again signed out, with no header the Console gave the token.
+func TestZenFreeSignedWithTheOpenCodeAccount(t *testing.T) {
+	var mu sync.Mutex
+	var console []string
+	c := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		console = append(console, r.URL.Path+" "+r.Header.Get("Authorization")+" "+r.Header.Get("x-org-id"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/console/auth/device/token" && strings.Contains(string(b), `"refresh_token":"oc-refresh-1"`):
+			io.WriteString(w, `{"access_token":"oc-access-2","refresh_token":"oc-refresh-2","expires_in":3600}`)
+		case r.URL.Path == "/console/api/v2/config" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer oc-access-") && r.Header.Get("x-org-id") == "org_1":
+			io.WriteString(w, `{"providers":{"opencode":{"headers":{"x-opencode-org-id":"wrk_account"}}}}`)
+		case r.URL.Path == "/console/api/v2/config" && r.Header.Get("Authorization") == "Bearer sk-go-users-own":
+			io.WriteString(w, `{"providers":{"opencode":{"headers":{"x-opencode-org-id":"wrk_key"}}}}`)
+		default:
+			http.Error(w, `{"error":"invalid_grant"}`, 400)
+		}
+	}))
+	t.Cleanup(c.Close)
+	t.Cleanup(provider.OpenCodeConsoleForTests(c.URL + "/console"))
+	refuse := false
+	s, asked, headers := zenKeyServer(t, nil, func(auth string) (int, string) {
+		if refuse && auth == "Bearer oc-access-1" {
+			return 401, `{"type":"error","error":{"type":"AuthError","message":"Invalid API key."}}`
+		}
+		return 200, "from zen"
+	})
+	account := `{"access":"oc-access-1","refresh":"oc-refresh-1","expires":` + fmt.Sprint(time.Now().Add(time.Hour).UnixMilli()) +
+		`,"server":"` + c.URL + `/console","accountId":"acc_1","email":"a@example.com","orgId":"org_1","orgName":"One"}`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(provider.Path()), "opencode-account.json"), []byte(account), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, m := range []string{"deepseek-v4.1-flash-free", "glm-5.3"} {
+		if rec := askGo(s, m); rec.Code != 200 {
+			t.Fatalf("%s answered %d %s", m, rec.Code, rec.Body)
+		}
+	}
+	a, h := asked(), headers()
+	if len(a) != 2 || !strings.HasPrefix(a[0].url, "opencode.ai/inference/") || strings.HasPrefix(a[0].url, "opencode.ai/inference/go/") ||
+		a[0].auth != "Bearer oc-access-1" || h[0].Get("x-opencode-org-id") != "wrk_account" {
+		t.Fatalf("the free model went %q with %v", askedWhere(a), h)
+	}
+	if !strings.HasPrefix(a[1].url, "opencode.ai/inference/go/") || a[1].auth != "Bearer sk-go-users-own" || h[1].Get("x-opencode-org-id") != "" {
+		t.Fatalf("the paid model went %q with %v", askedWhere(a[1:]), h[1])
+	}
+
+	refuse = true
+	n := len(asked())
+	if rec := askGo(s, "deepseek-v4.1-flash-free"); rec.Code != 200 {
+		t.Fatalf("answered %d %s", rec.Code, rec.Body)
+	}
+	a, h = asked()[n:], headers()[n:]
+	if len(a) != 2 || a[0].auth != "Bearer oc-access-1" || a[1].auth != "Bearer public" || h[1].Get("x-opencode-org-id") != "" {
+		t.Fatalf("turned away, asked %q with %v", askedWhere(a), h)
+	}
+	n = len(asked())
+	if rec := askGo(s, "deepseek-v4.1-flash-free"); rec.Code != 200 {
+		t.Fatalf("answered %d %s", rec.Code, rec.Body)
+	}
+	a, h = asked()[n:], headers()[n:]
+	if len(a) != 1 || a[0].auth != "Bearer oc-access-2" || h[0].Get("x-opencode-org-id") != "wrk_account" {
+		t.Fatalf("refreshed, asked %q with %v", askedWhere(a), h)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(console, "/console/auth/device/token  ") {
+		t.Fatalf("the Console was asked %q", console)
 	}
 }

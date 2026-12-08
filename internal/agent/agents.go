@@ -38,6 +38,14 @@ func init() {
 		}
 		return out
 	}
+	// a search's agent is any of the names the agent goes by
+	sessions.AgentNames = func() map[string][]string {
+		names := map[string][]string{}
+		for _, a := range All() {
+			names[a.ID] = append(append(names[a.ID], a.SharedName(), a.Name), a.Aliases...)
+		}
+		return names
+	}
 	// the Sessions page reads the sessions of the agents in WSL distros
 	sessions.WSLHomes = wslHomes
 	sessions.WSLRunning = WSLRunning
@@ -176,7 +184,7 @@ func codexAppRoute() (route string, out, known bool) {
 		b.WriteString("magpie.requires_openai_auth=" + t["requires_openai_auth"] + "\n")
 	}
 	if out {
-		b.WriteString("out\n")
+		b.WriteString(provider.CodexRouteOut)
 	}
 	return b.String(), out, true
 }
@@ -415,6 +423,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		air(home, cfg),
 		airIDE(home, cfg),
 		copilot(home, cfg),
+		copilotApp(home),
 		crush(home, cfg),
 		dsh(home),
 		dsbot(home),
@@ -465,6 +474,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		liveAgent(home),
 		raycast(home),
 		tinycast(home),
+		wox(home),
 		kiroCrew(home),
 		t3code(home),
 		orca(home, cfg),
@@ -802,6 +812,12 @@ func magpieProviderJSONOn(shape, catalog, gw, api string) any {
 				e["reasoning"] = true
 			}
 			e["variants"] = openCodeModelVariants(m, api)
+			// each model on its own API: one not on the provider's names
+			// its package, models.dev's per-model provider.npm, which
+			// OpenCode 2 reads as the model's package (migrate.ts)
+			if own := openCodeAPIOf(m, api); api == openCodeEach && own != "" {
+				e["provider"] = map[string]any{"npm": openCodePackages[own]}
+			}
 			// OpenCode counts a session's cost by it, in USD per million
 			// tokens (models.dev's cost; OpenCode 2.0.25 reads input,
 			// output, cache_read, cache_write), and counted 0 without it
@@ -1117,8 +1133,9 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 	// agy-cli keeps a live ACP/MCP turn: Pi's stateless warm replay can
 	// abandon it while its tools are running (#7164, iamhucong). The plugin's
 	// identity survives a renamed provider, and any such group member can
-	// receive the replay, whatever API Pi asks on.
-	if piStatefulRoute(m.ID) {
+	// receive the replay, whatever API Pi asks on. Nor is one warmed that a
+	// ChatGPT sign-in serves (piUncappedRoute).
+	if piStatefulRoute(m.ID) || piUncappedRoute(m.ID) {
 		return e
 	}
 	if c := piPromptCache(api, m.ID); c != nil {
@@ -1147,6 +1164,23 @@ func piStatefulRoute(id string) bool {
 	}
 	p, _, ok := provider.Resolve(id)
 	return ok && p.PluginProvider() == agyCLI
+}
+
+// piUncappedRoute is a model, or a group with a member, of a ChatGPT
+// sign-in (provider.DropsOutputCap). Pi's warm replay repeats the last
+// request asked for one token, 270 s into a request that runs long and
+// every 270 s after it while the cache is worth keeping (pi-ai's
+// cache-warming.js). That backend refuses max_output_tokens and the
+// gateway sends the request without it (codexBody), so each replay ran a
+// whole turn again on the subscription, thinking and all, beside the one
+// still streaming: a second reply in the session at 12:19:24 to the one
+// asked at 12:14:54 (我只会玩单机 on Discord, pi on codex/gpt-6.2-astra).
+func piUncappedRoute(id string) bool {
+	if provider.IsGroupRef(id) {
+		return provider.GroupDropsOutputCap(id)
+	}
+	p, _, ok := provider.Resolve(id)
+	return ok && p.DropsOutputCap()
 }
 
 // piPromptCache is how long, in seconds, the vendor keeps a model's prompt
@@ -1984,6 +2018,32 @@ func piLikeKeyed(at place, id, name, dir string, key func() string) *Agent {
 			return writeMagpie()
 		}
 		a.Fields = append(a.Fields, piSubagentField(at, id, dir, path, writeSub, options))
+		// a subagent model Pi is no longer given makes pi-subagents refuse
+		// every run: the sync takes it off, and puts it back once Pi has
+		// it again (piSubagentSynced)
+		subGone := at.key(id + ".subagent.gone")
+		catalogSync, rename := a.Sync, a.RenameRefs
+		a.Sync = func() error {
+			if err := catalogSync(); err != nil {
+				return err
+			}
+			offered := magpieOffered(modelsPath)
+			if viaExt() {
+				// pi-magpie's live list, as the gateway gives it Pi
+				ms := sharedModels(id)
+				offered = offeredSet(len(ms), func(i int) string { return ms[i].ID })
+			}
+			return piSubagentSynced(a, offered, options, subGone)
+		}
+		a.RenameRefs = func(from, to string) (bool, error) {
+			piSubagentGoneRename(subGone, from, to)
+			return rename(from, to)
+		}
+		// and before the field itself moves with a provider or group
+		// renamed, so its Set reads the sync's record by the new id
+		a.renameKept = func(renamed func(ref string) (string, bool)) {
+			piSubagentGoneRenamed(subGone, renamed)
+		}
 		// and the level it runs them at, whatever model they are on
 		a.Fields = append(a.Fields, piSubagentEffortField(at, id, dir, path))
 		// the protocol it asks magpie's models on (pi_protocol.go)
@@ -2037,13 +2097,14 @@ func gooseIn(at place, cfg string) *Agent {
 			return ""
 		},
 		// a goose on PATH may be pressly's database migration tool, a Go
-		// program; Block's goose is Rust, so a Go goose is not the agent
+		// program; Block's goose is Rust, so a Go goose is not the agent,
+		// and Block's may be further down PATH
 		detect: func() bool {
 			if agentDir(filepath.Dir(path)) {
 				return true
 			}
-			bin, err := proc.Look("goose")
-			return err == nil && !goProgram(bin)
+			bin, _ := proc.Look("goose")
+			return binPast(bin, "goose", goProgram) != ""
 		},
 		Fields: []Field{{
 			Key: "model", Label: "model",

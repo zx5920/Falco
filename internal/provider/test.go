@@ -633,6 +633,9 @@ func (p Provider) testOne(ctx context.Context, model string) Result {
 		r.Millis = time.Since(t0).Milliseconds()
 		if err != nil {
 			r.Error = err.Error()
+			if de := (*DecideError)(nil); errors.As(err, &de) {
+				r.Status = de.Status
+			}
 			return r
 		}
 		r.OK, r.Status = true, http.StatusOK
@@ -1294,6 +1297,9 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 		r.Error = err.Error()
 		return r
 	}
+	// the OpenCode account, else the user's key, and what OpenCode's
+	// Console gives it, as the gateway sends it (opencode_account.go)
+	OpenCodeFreeAuth(req)
 	if OpenCodeURL(url) {
 		// gzipped, as the gateway sends it and OpenCode 2.4.3 and later
 		// send theirs (opencode_gzip.go)

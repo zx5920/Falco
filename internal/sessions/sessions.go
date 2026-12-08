@@ -459,11 +459,47 @@ func routedSkill(path string) string {
 const idleGap = 5 * time.Minute
 
 // dateOf is the local date of a time (in Local), "" for none.
+type cachedDay struct {
+	loc   *time.Location
+	start int64
+	end   int64
+	day   string
+}
+
+var lastDate atomic.Pointer[cachedDay]
+
 func dateOf(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.In(Local()).Format(time.DateOnly)
+	loc := Local()
+	u := t.Unix()
+	if c := lastDate.Load(); c != nil && c.loc == loc && u >= c.start && u < c.end {
+		return c.day
+	}
+	lt := t.In(loc)
+	y, m, d := lt.Date()
+	if y < 0 || y > 9999 {
+		return lt.Format(time.DateOnly)
+	}
+	var buf [10]byte
+	buf[0] = byte('0' + (y/1000)%10)
+	buf[1] = byte('0' + (y/100)%10)
+	buf[2] = byte('0' + (y/10)%10)
+	buf[3] = byte('0' + y%10)
+	buf[4] = '-'
+	buf[5] = byte('0' + m/10)
+	buf[6] = byte('0' + m%10)
+	buf[7] = '-'
+	buf[8] = byte('0' + d/10)
+	buf[9] = byte('0' + d%10)
+	day := string(buf[:])
+	start := time.Date(y, m, d, 0, 0, 0, 0, loc).Unix()
+	end := time.Date(y, m, d+1, 0, 0, 0, 0, loc).Unix()
+	if u >= start && u < end && end > start && time.Unix(start-1, 0).In(loc).Day() != d {
+		lastDate.Store(&cachedDay{loc: loc, start: start, end: end, day: day})
+	}
+	return day
 }
 
 // local is Settings' time zone as zone last read it: own is nil when none
@@ -1233,7 +1269,15 @@ func Dirs() []string {
 	// Cindy's Pi sessions, by their own folder: Cindy's is the app's
 	// whole data
 	for _, d := range cindySessionDirs() {
-		if _, err := os.Stat(d); err == nil {
+		for _, p := range []string{d, cindyRunsDir(d)} {
+			if _, err := os.Stat(p); err == nil {
+				out = append(out, p)
+			}
+		}
+	}
+	// and the Codex homes it runs Codex in
+	for _, d := range cindyCodexDirs() {
+		if dirOK(filepath.Join(d, "sessions")) || dirOK(filepath.Join(d, "archived_sessions")) {
 			out = append(out, d)
 		}
 	}
@@ -1300,7 +1344,16 @@ func listCodexFiles() []file {
 	}
 	// one folder's listing is the whole of it: copied, it was ~65 MB of
 	// what eight Sessions polls allocated
-	return distinctPaths(concatKept("codex", lists...))
+	cindy := cindyCodexFiles()
+	if len(cindy) == 0 {
+		return distinctPaths(concatKept("codex", lists...))
+	}
+	// Cindy's after the user's own: a thread the user goes on with in
+	// Cindy is copied from its Codex home into Cindy's, under the same
+	// name (Cindy's copyExternalRolloutAtomically), and a copy that holds
+	// no more than the user's own is the user's own; one Cindy went on
+	// with holds the copied calls and is kept for them (distinctCodexFiles)
+	return distinctCodexFiles(distinctPaths(concatKept("codex", append(lists, cindy...)...)))
 }
 
 // CodexDirs are every Codex folder of the user's, CodexDir first.
@@ -2134,6 +2187,7 @@ func Reset() {
 	wslReset()
 	forgetHermesPrints()
 	forgetAgySummaries()
+	gatewayIdentityTitles.Clear()
 	forgetBehind()
 	mu.Lock()
 	defer mu.Unlock()
@@ -2322,6 +2376,10 @@ func assembleListed(fs []file, price func(string) *catalog.Price, codexTitle fun
 	s := Session{Agent: fs[0].agent, Path: fs[0].path, Models: []Model{}, WSL: fs[0].m().wsl}
 	for _, f := range fs {
 		s.ReadOnly = s.ReadOnly || f.readOnly
+	}
+	// a Codex or agy session Cindy ran is Cindy's, as its calls are
+	if (s.Agent == "codex" || s.Agent == "agy") && cindyRan(cindyRoots(), s.Agent, s.Path) {
+		s.App = "cindy"
 	}
 	s.ID = sessionID(fs)
 	s.Subs = subIDs(fs, s.ID)
