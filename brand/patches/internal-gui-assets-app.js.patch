@@ -1,8 +1,8 @@
 diff --git a/internal/gui/assets/app.js b/internal/gui/assets/app.js
-index 64229f370..9cd8e090c 100644
+index b5c209cd9..64a8ce022 100644
 --- a/internal/gui/assets/app.js
 +++ b/internal/gui/assets/app.js
-@@ -4782,7 +4782,7 @@ function updateStuck(u) {
+@@ -4785,7 +4785,7 @@ function updateStuck(u) {
  // ---------- what's new ----------
  // After an update the window (or kestrel web) shows each release's changes
  // since the one last run, once; Settings' version row opens it again.
@@ -11,7 +11,7 @@ index 64229f370..9cd8e090c 100644
  let whatsNewAsked = false;
  // cliBehindOnce: the terminal's kestrel is a copy, not the installer's
  // link, so it can't follow updates (#531); advice once per load, window only
-@@ -8783,7 +8783,7 @@ function iconPicker(ed) {
+@@ -8787,7 +8787,7 @@ function iconPicker(ed) {
        box.append(reset);
      }
      if (asking) {
@@ -20,7 +20,7 @@ index 64229f370..9cd8e090c 100644
        u.className = "icon-url";
        u.setAttribute("aria-label", t("Image or website URL"));
        u.onkeydown = (e) => {
-@@ -20087,7 +20087,7 @@ function renderCLI(r) {
+@@ -20125,7 +20125,7 @@ function renderCLI(r) {
  }
  
  // Settings' Download source (#893): a GitHub mirror before github.com, as
@@ -29,7 +29,7 @@ index 64229f370..9cd8e090c 100644
  let mirrorEditing = false, mirrorDraft = "", mirrorErr = "";
  // modDraw runs f, which draws with what load's module sets as window[name]:
  // at once when the module is loaded, else once it is. Drawn a moment later
-@@ -20319,34 +20319,9 @@ function renderSettings() {
+@@ -20357,34 +20357,9 @@ function renderSettings() {
      const who = self.pubWho?.(s) || t("Public address");
      row(who, t("KESTREL_PUBLIC_URL: where other computers reach the gateway, with a gateway key"), s.publicURL, copyBtn(s.publicURL, who)).id = "publicURLRow";
    }
@@ -55,7 +55,7 @@ index 64229f370..9cd8e090c 100644
 -  // feedback post on X, to reply to there (River_WLan on X)
 -  const report = el("button", "text", t("Open"));
 -  report.onclick = async () => {
--    const f = await fetch("/api/feedback?surface=" + (web ? "browser" : "app")).then((r) => r.ok ? r.json() : null).catch(() => null);
+-    const f = await fetch("api/feedback?surface=" + (web ? "browser" : "app")).then((r) => r.ok ? r.json() : null).catch(() => null);
 -    if (!f) return status(t("Couldn't read the details to copy"), "err");
 -    await copy(f.text, "", report, t("Details copied. Paste them in your reply"));
 -    api("open", { url: f.url }).catch(statusErr);
@@ -67,7 +67,7 @@ index 64229f370..9cd8e090c 100644
    // kestrel uninstall, from the app (Jevik_AI on X deleted kestrel's folders
    // by hand and Codex kept pointing at a gateway that was gone). Never in a
    // browser: kestrel web would be taken off the computer serving the page.
-@@ -21781,7 +21756,7 @@ function renderRedact(s, keep) {
+@@ -21746,7 +21721,7 @@ function renderRedact(s, keep) {
      }, settingsErr))).id = "agentTelemetryAllRow";
    rowIn(share, t("Count me as a user"), t("Once a day, a random id for this computer with kestrel's version and system"),
      onOff(!s.noStats, (on) => savePrefs({ ...keep, noStats: !on })));
@@ -76,7 +76,7 @@ index 64229f370..9cd8e090c 100644
      onOff(!s.noUsageStats, (on) => savePrefs({ ...keep, noUsageStats: !on })));
    if (!featureHides($('#nav button[data-view="masking"]'))) {
      const open = el("button", "", t("Open"));
-@@ -24395,3 +24370,26 @@ if (mode === "window" && params.get("import")) {
+@@ -24339,3 +24314,26 @@ if (mode === "window" && params.get("import")) {
  }
  if (mode === "window" && params.get("ask") === "quit") { params.delete("ask"); history.replaceState(null, "", "?" + params); askQuit(); }
  if (mode === "window" && params.get("view") === "providers" && params.get("edit")) editing = params.get("edit");
