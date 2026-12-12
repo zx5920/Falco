@@ -22,12 +22,14 @@ import (
 
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/gatewaymode"
 	"github.com/yetone/magpie/internal/library"
 	"github.com/yetone/magpie/internal/profile"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
 	"github.com/yetone/magpie/internal/settings"
+	"github.com/yetone/magpie/internal/termsafe"
 	"github.com/yetone/magpie/internal/uilang"
 	"github.com/yetone/magpie/internal/usage"
 )
@@ -173,6 +175,9 @@ func Run(ready func()) error {
 		ready()
 	}
 	ctx, stop := context.WithCancel(context.Background())
+	// a reading made here while another magpie serves is told to that
+	// one, where its rests are (gateway.ToldPath)
+	gateway.TellOwner()
 	wait := serveGateway(ctx)
 	halt := func() { stop(); wait() }
 	serving.Store(&halt)
@@ -967,7 +972,9 @@ func (m model) View() string {
 	if fill < 1 {
 		fill = 1
 	}
-	return body + strings.Repeat("\n", fill) + pad + status + "\n" + pad + footer + "\n"
+	// a vendor's or relay's words drawn into it (a check-in message, an
+	// error) never drive the terminal: only the styles' own sequences stay
+	return termsafe.Frame(body + strings.Repeat("\n", fill) + pad + status + "\n" + pad + footer + "\n")
 }
 
 func (m model) header(crumbs ...string) string {

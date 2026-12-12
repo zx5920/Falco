@@ -431,7 +431,9 @@ func Stage(ctx context.Context, rel *Release, bundle string) (string, error) {
 		os.RemoveAll(dir)
 		return "", fmt.Errorf("unzip: %v: %s", err, b)
 	}
-	os.Remove(zip)
+	// the zip stays until the app is installed (Install removes the
+	// folder): another magpie that uses this one may ask for it
+	// (upstream.go)
 	// the zip holds magpie.app, which leaves that name at once: a folder
 	// ending in .app beside the installed one is taken by LaunchServices
 	// for a second magpie, and Spotlight lists it after it is gone (#3965)
@@ -750,8 +752,11 @@ func openCommand(bundle string, window, quiet bool) string {
 	if quiet || !window {
 		g = "-g "
 	}
+	// gui, not a plain open: one with Show window when magpie opens Off
+	// shows the tray icon alone (gui.PlainOpen), and a restart with the
+	// window up brings it back
 	if window {
-		return fmt.Sprintf("open -n %s%q", g, bundle)
+		return fmt.Sprintf("open -n %s%q --args gui", g, bundle)
 	}
 	return fmt.Sprintf("open -n %s%q --args tray", g, bundle)
 }
@@ -1421,6 +1426,11 @@ func download(ctx context.Context, a Asset, path string) error {
 	// go is said so here, not asked to go on from its end (416)
 	if err := clearFile(path); err != nil {
 		return err
+	}
+	// another magpie this one uses, when it has the file (upstream.go):
+	// its bytes are checked against the same signed checksum
+	if fromUpstream(ctx, a, path) {
+		return nil
 	}
 	var err error
 	// the tries go to a's own address, then, once it answered busy
