@@ -198,6 +198,9 @@ try {
 	try {
 		& go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
 		if ($LASTEXITCODE -ne 0) { Fail "assetpack failed" }
+		# packedassets also embeds gzipped JSON snapshots (build/datapack).
+		& go run ./build/datapack
+		if ($LASTEXITCODE -ne 0) { Fail "datapack failed" }
 		& go run github.com/tc-hib/go-winres@v0.3.3 make --in build/windows/winres.json --arch amd64 --out rsrc --file-version $Version --product-version $Version
 		if ($LASTEXITCODE -ne 0) { Fail "go-winres failed" }
 		& go build -trimpath -buildvcs=false -ldflags "-s -w" -o internal/update/launcher-amd64.com ./internal/update/launcher
