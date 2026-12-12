@@ -1,5 +1,5 @@
 diff --git a/Makefile b/Makefile
-index 6d8b7c9ba..97e81f9f1 100644
+index 1d51cc08e..c7888ede2 100644
 --- a/Makefile
 +++ b/Makefile
 @@ -1,10 +1,10 @@
@@ -15,7 +15,7 @@ index 6d8b7c9ba..97e81f9f1 100644
  endif
  
  # A tag may hold $, ( or `, which the shell lines below would run: the
-@@ -89,14 +89,14 @@ test-ui:
+@@ -103,14 +103,14 @@ test-ui:
  
  # macOS bundle: menu bar app with no Dock icon (LSUIElement).
  app: build-release
@@ -38,7 +38,7 @@ index 6d8b7c9ba..97e81f9f1 100644
  
  icons:
  	@go run build/icon/gen.go tray internal/gui/tray.png
-@@ -109,20 +109,20 @@ icons:
+@@ -124,20 +124,20 @@ icons:
  	@go run build/icon/gen.go win-ico internal/gui/icon-windows.ico
  	@go run build/icon/gen.go app 1024 internal/gui/icon-1024.png
  	@go run build/icon/gen.go app 256 internal/gui/icon-256.png
@@ -71,12 +71,12 @@ index 6d8b7c9ba..97e81f9f1 100644
  
  release: clean build-release
  	@mkdir -p dist
-@@ -165,7 +165,7 @@ release-linux: assets-pack
- 	@go build -tags "$(TAGS) packedassets $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o dist/kestrel-linux-$(shell go env GOARCH) .
+@@ -180,7 +180,7 @@ release-linux: assets-pack
+ 	@$(LEANDEPS) go build $$M -tags "$(TAGS) packedassets $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o dist/kestrel-linux-$(shell go env GOARCH) .
  
  clean:
--	rm -rf kestrel kestrel.exe kestrel.app dist .overlay internal/gui/assets.zip rsrc_windows_*.syso internal/update/launcher-*.com internal/conptypair/amd64 internal/conptypair/arm64
-+	rm -rf kestrel kestrel.exe Kestrel.app dist .overlay internal/gui/assets.zip rsrc_windows_*.syso internal/update/launcher-*.com internal/conptypair/amd64 internal/conptypair/arm64
+-	rm -rf kestrel kestrel.exe kestrel.app dist .overlay .leandeps internal/gui/assets.zip internal/*/*.json.gz rsrc_windows_*.syso internal/update/launcher-*.com internal/conptypair/amd64 internal/conptypair/arm64
++	rm -rf kestrel kestrel.exe Kestrel.app dist .overlay .leandeps internal/gui/assets.zip internal/*/*.json.gz rsrc_windows_*.syso internal/update/launcher-*.com internal/conptypair/amd64 internal/conptypair/arm64
  
  # Development: the UI is served from internal/gui/assets and the window
  # reloads itself when a file there is saved. With fswatch installed, the
