@@ -1,8 +1,8 @@
 diff --git a/internal/update/notes.go b/internal/update/notes.go
-index a58ad6176..900e3b310 100644
+index 448aec02b..b8f9e250e 100644
 --- a/internal/update/notes.go
 +++ b/internal/update/notes.go
-@@ -27,22 +27,33 @@ type Note struct {
+@@ -27,22 +27,39 @@ type Note struct {
  	Pending bool `json:"pending,omitempty"`
  }
  
@@ -17,6 +17,10 @@ index a58ad6176..900e3b310 100644
  		return f
  	}
 -	return notesFeed
++	// notesFeed is an explicit override for tests; production leaves it empty.
++	if notesFeed != "" {
++		return notesFeed
++	}
 +	if s := strings.TrimSpace(Site); s != "" {
 +		return strings.TrimRight(s, "/") + "/api/notes"
 +	}
@@ -25,6 +29,8 @@ index a58ad6176..900e3b310 100644
  
 -// notesFeed is the site's notes; a var for tests.
 -var notesFeed = Site + "/api/notes"
++var notesFeed = ""
++
 +// ReleasesPage is the prefix of a version's page on the release source, set
 +// at build time like Site — e.g.
 +// https://github.com/OWNER/kestrel-releases/releases/tag. "" when this build
@@ -44,9 +50,16 @@ index a58ad6176..900e3b310 100644
  }
  
  // NotesBetween asks the site for the notes of every release after after
-@@ -89,32 +100,14 @@ func NotesBack(ctx context.Context, upto string, n int, lang string) ([]Note, er
- // GitHub's (githubNotes) when the site's fails on Automatic; on Settings'
- // GitHub only, GitHub's, and the site isn't asked.
+@@ -85,24 +102,14 @@ func NotesBack(ctx context.Context, upto string, n int, lang string) ([]Note, er
+ 	return Back(notes, upto, n), nil
+ }
+ 
+-// askNotes is the site's list for q, each release's notes in lang, and
+-// GitHub's (githubNotes) when the site's fails on Automatic; on Settings'
+-// GitHub only, GitHub's, and the site isn't asked.
++// askNotes lists release notes only from this build's notes feed. With no
++// feed there is no history to fetch; in particular it never falls back to
++// the upstream project's GitHub releases.
  func askNotes(ctx context.Context, q url.Values, lang string) ([]Note, error) {
 -	if os.Getenv("KESTREL_NOTES_FEED") == "" && Source() == settings.UpdateSourceGitHub {
 -		return githubNotes(ctx, q, lang)
@@ -60,25 +73,11 @@ index a58ad6176..900e3b310 100644
 -			return nil, fmt.Errorf("%w; %w", err, gerr)
 -		}
 -		return gh, nil
--	}
--	return notes, err
--}
--
--// siteNotes is askNotes' list for q from the notes feed (NotesFeed).
--func siteNotes(ctx context.Context, q url.Values, lang string) ([]Note, error) {
--	sq := url.Values{}
--	for k, v := range q {
--		sq[k] = v
-+	feed := NotesFeed()
-+	if feed == "" {
++	if NotesFeed() == "" {
 +		return nil, nil
  	}
- 	if lang != "" {
--		sq.Set("lang", lang)
-+		q.Set("lang", lang)
- 	}
--	req, err := http.NewRequestWithContext(ctx, "GET", NotesFeed()+"?"+sq.Encode(), nil)
-+	req, err := http.NewRequestWithContext(ctx, "GET", feed+"?"+q.Encode(), nil)
- 	if err != nil {
- 		return nil, err
- 	}
+-	return notes, err
++	return siteNotes(ctx, q, lang)
+ }
+ 
+ // siteNotes is askNotes' list for q from the notes feed (NotesFeed).
