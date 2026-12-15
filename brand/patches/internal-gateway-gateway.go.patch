@@ -1,8 +1,8 @@
 diff --git a/internal/gateway/gateway.go b/internal/gateway/gateway.go
-index da1ac35cd..c6c6a5a20 100644
+index cebcf0b9c..4cc3556e1 100644
 --- a/internal/gateway/gateway.go
 +++ b/internal/gateway/gateway.go
-@@ -1251,13 +1251,31 @@ func (s *Server) shutdownServer(srv *http.Server, c context.Context) {
+@@ -1349,13 +1349,31 @@ func (s *Server) shutdownServer(srv *http.Server, c context.Context) {
  // Handler routes the client APIs.
  func (s *Server) Handler() http.Handler {
  	mux := s.routes()
@@ -34,4 +34,4 @@ index da1ac35cd..c6c6a5a20 100644
 +	})
  }
  
- // routes are the client APIs, each by its pattern: readOnlyGuard reads
+ // artifactAPIRoutes are an artifact page's runtime (its _api), which

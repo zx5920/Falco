@@ -201,6 +201,9 @@ try {
 		# packedassets also embeds gzipped JSON snapshots (build/datapack).
 		& go run ./build/datapack
 		if ($LASTEXITCODE -ne 0) { Fail "datapack failed" }
+		# and the chat page's zip packed as Zstandard (build/chatpack).
+		& go run ./build/chatpack internal/gateway/chatpage/chat-demo-v0.1.1.zip internal/gateway/chatpage/chat-demo.packed.zip
+		if ($LASTEXITCODE -ne 0) { Fail "chatpack failed" }
 		& go run github.com/tc-hib/go-winres@v0.3.3 make --in build/windows/winres.json --arch amd64 --out rsrc --file-version $Version --product-version $Version
 		if ($LASTEXITCODE -ne 0) { Fail "go-winres failed" }
 		& go build -trimpath -buildvcs=false -ldflags "-s -w" -o internal/update/launcher-amd64.com ./internal/update/launcher
