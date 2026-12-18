@@ -1,8 +1,8 @@
 diff --git a/internal/gui/assets/app.js b/internal/gui/assets/app.js
-index a3b7b5428..b8745e70e 100644
+index 41b891d29..c64347969 100644
 --- a/internal/gui/assets/app.js
 +++ b/internal/gui/assets/app.js
-@@ -4782,7 +4782,7 @@ function updateStuck(u) {
+@@ -4733,7 +4733,7 @@ function updateStuck(u) {
  // ---------- what's new ----------
  // After an update the window (or kestrel web) shows each release's changes
  // since the one last run, once; Settings' version row opens it again.
@@ -11,7 +11,7 @@ index a3b7b5428..b8745e70e 100644
  let whatsNewAsked = false;
  // cliBehindOnce: the terminal's kestrel is a copy, not the installer's
  // link, so it can't follow updates (#531); advice once per load, window only
-@@ -8834,7 +8834,7 @@ function iconPicker(ed) {
+@@ -8777,7 +8777,7 @@ function iconPicker(ed) {
        box.append(reset);
      }
      if (asking) {
@@ -20,7 +20,7 @@ index a3b7b5428..b8745e70e 100644
        u.className = "icon-url";
        u.setAttribute("aria-label", t("Image or website URL"));
        u.onkeydown = (e) => {
-@@ -20058,7 +20058,7 @@ function searchSettings(q) {
+@@ -19927,7 +19927,7 @@ function searchSettings(q) {
  }
  
  // Settings' Download source (#893): a GitHub mirror before github.com, as
@@ -29,7 +29,7 @@ index a3b7b5428..b8745e70e 100644
  let mirrorEditing = false, mirrorDraft = "", mirrorErr = "";
  // modDraw runs f, which draws with what load's module sets as window[name]:
  // at once when the module is loaded, else once it is. Drawn a moment later
-@@ -20310,34 +20310,9 @@ function renderSettings() {
+@@ -20179,34 +20179,9 @@ function renderSettings() {
      const who = self.pubWho?.(s) || t("Public address");
      row(who, t("KESTREL_PUBLIC_URL: where other computers reach the gateway, with a gateway key"), s.publicURL, copyBtn(s.publicURL, who)).id = "publicURLRow";
    }
@@ -67,7 +67,7 @@ index a3b7b5428..b8745e70e 100644
    // kestrel uninstall, from the app (Jevik_AI on X deleted kestrel's folders
    // by hand and Codex kept pointing at a gateway that was gone). Never in a
    // browser: kestrel web would be taken off the computer serving the page.
-@@ -21501,7 +21476,7 @@ function renderRedact(s, keep) {
+@@ -21373,7 +21348,7 @@ function renderRedact(s, keep) {
      }, settingsErr))).id = "agentTelemetryAllRow";
    rowIn(share, t("Count me as a user"), t("Once a day, a random id for this computer with kestrel's version and system"),
      onOff(!s.noStats, (on) => savePrefs({ ...keep, noStats: !on })));
@@ -76,9 +76,9 @@ index a3b7b5428..b8745e70e 100644
      onOff(!s.noUsageStats, (on) => savePrefs({ ...keep, noUsageStats: !on })));
    if (!featureHides($('#nav button[data-view="masking"]'))) {
      const open = el("button", "", t("Open"));
-@@ -23940,3 +23915,26 @@ if (mode === "window" && params.get("import")) {
- }
- if (mode === "window" && params.get("ask") === "quit") { params.delete("ask"); history.replaceState(null, "", "?" + params); askQuit(); }
+@@ -23813,3 +23788,26 @@ if (mode === "window" && params.get("import")) {
+ const askAt = mode === "window" && { quit: askQuit, update: askUpdate }[params.get("ask")];
+ if (askAt) { params.delete("ask"); history.replaceState(null, "", "?" + params); askAt(); }
  if (mode === "window" && params.get("view") === "providers" && params.get("edit")) editing = params.get("edit");
 +
 +// Non-functional mentions of the code host are shown as a neutral phrase.
