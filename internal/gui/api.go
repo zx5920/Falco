@@ -51,6 +51,7 @@ import (
 	"github.com/yetone/magpie/internal/masking"
 	"github.com/yetone/magpie/internal/mcpauth"
 	"github.com/yetone/magpie/internal/middleware"
+	"github.com/yetone/magpie/internal/netfs"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/notices"
 	"github.com/yetone/magpie/internal/plugin"
@@ -447,6 +448,10 @@ type stateJSON struct {
 	// #1505) that were read from their last good generation: the page
 	// tells the user once each
 	Recovered []lastgood.Note `json:"recovered,omitempty"`
+	// NetFS are magpie's folders on NFS, SMB or another network
+	// filesystem, where its SQLite files can be corrupted (netfs.Magpie,
+	// Linux only; kitemoon_X on X): the page tells the user once
+	NetFS []netfs.Mount `json:"netfs,omitempty"`
 	// Last: this is the state kept from the last read (laststate.go), for
 	// the page to draw while the fresh one is read
 	Last bool `json:"last,omitempty"`
@@ -1239,19 +1244,28 @@ func settingsState() settingsJSON {
 	}
 	shownRefs(s.Settings, s.VisionModels)
 	shownRefs(s.Settings, s.TitleModels)
-	s.TranslateAuto, _ = translateAuto()
+	s.TranslateAuto, _ = translateAutoWith(s.VisionAuto)
 	s.TranslateMissing = translateMissing(s.Translate)
 	s.GroupDraftMissing = translateMissing(s.GroupDraft)
 	shownRefs(s.Settings, s.MaskRouteModels)
 	searchState(&s)
 	s.ImageGenAuto, s.ImageGenModels, s.ImageGenMissing = gateway.AutoDrawer(), []modelRef{}, gateway.DrawerMissing()
+	drawersByProvider := map[string]map[string]bool{}
 	for _, p := range provider.All() {
 		if !p.On() || p.DecideOnly() {
 			continue
 		}
 		// those unticked in its editor left out, but the one picked here
 		// (321sssrt on X): a hidden pick still draws, and shows as picked
-		for _, m := range catalog.NewestFirst(gateway.Drawers(p)) {
+		ds := gateway.Drawers(p)
+		if len(ds) > 0 {
+			set := make(map[string]bool, len(ds))
+			for _, m := range ds {
+				set[m.ID] = true
+			}
+			drawersByProvider[p.ID] = set
+		}
+		for _, m := range catalog.NewestFirst(ds) {
 			if p.DrawerHidden(m.ID) && gateway.ListedDrawer(s.ImageGen) != p.ID+"/"+m.ID {
 				continue
 			}
@@ -1266,16 +1280,22 @@ func settingsState() settingsJSON {
 	// group picked here draws on its members in its routing's order. One
 	// of image models only isn't served to agents (jzw690 on X), so it is
 	// listed from the groups themselves
-	listed := map[string]bool{}
-	for _, e := range provider.Served() {
-		if e.Group != "" && gateway.GroupDraws(e.ID) {
-			listed[e.ID] = true
-			s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: e.ID, Name: e.Name, PName: e.Group})
+	if len(drawersByProvider) > 0 {
+		groupDraws := gateway.GroupDrawsIn(drawersByProvider)
+		checked := map[string]bool{}
+		for _, e := range provider.Served() {
+			if e.Group == "" {
+				continue
+			}
+			checked[e.ID] = true
+			if groupDraws(e.ID) {
+				s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: e.ID, Name: e.Name, PName: e.Group})
+			}
 		}
-	}
-	for _, g := range provider.Groups() {
-		if ref := g.Ref(); !g.Hidden && !g.Disabled && !listed[ref] && gateway.GroupDraws(ref) {
-			s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: ref, Name: cmp.Or(g.Name, g.ID), PName: g.ID})
+		for _, g := range provider.Groups() {
+			if ref := g.Ref(); !g.Hidden && !g.Disabled && !checked[ref] && groupDraws(ref) {
+				s.ImageGenModels = append(s.ImageGenModels, modelRef{ID: ref, Name: cmp.Or(g.Name, g.ID), PName: g.ID})
+			}
 		}
 	}
 	shownRefs(s.Settings, s.ImageGenModels)
@@ -1297,8 +1317,8 @@ func settingsState() settingsJSON {
 		}
 	}
 	shownRefs(s.Settings, s.VideoGenModels)
-	s.SpeechToTextAuto, s.SpeechToTextMissing, s.SpeechToTextModels = gateway.FirstServing(catalog.ServesTranscription), gateway.AudioMissing(catalog.ServesTranscription), audioRefs(catalog.ServesTranscription, s.SpeechToText)
-	s.TextToSpeechAuto, s.TextToSpeechMissing, s.TextToSpeechModels = gateway.FirstServing(catalog.ServesSpeech), gateway.AudioMissing(catalog.ServesSpeech), audioRefs(catalog.ServesSpeech, s.TextToSpeech)
+	s.SpeechToTextAuto, s.SpeechToTextMissing, s.SpeechToTextModels = audioSettings(catalog.ServesTranscription, s.SpeechToText)
+	s.TextToSpeechAuto, s.TextToSpeechMissing, s.TextToSpeechModels = audioSettings(catalog.ServesSpeech, s.TextToSpeech)
 	shownRefs(s.Settings, s.SpeechToTextModels)
 	shownRefs(s.Settings, s.TextToSpeechModels)
 	// the Codex subagents row's warning: magpie's multi-agent V1 doesn't reach
@@ -1545,7 +1565,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	devRoutes(mux)
 	pluginPageRoutes(mux, isWeb(w))
 	feedbackRoutes(mux)
-	appearanceRoutes(mux)
+	appearanceRoutes(mux, w)
 	// the app's page closed or hidden: what its pages keep goes soon
 	// (awayPage); a write of nothing, so held's Changed passes it by
 	mux.HandleFunc("POST /api/page-away", func(rw http.ResponseWriter, r *http.Request) {
@@ -1556,6 +1576,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// they came only with the settings, so the tabs showed English first
 	mux.HandleFunc("GET /boot.js", func(rw http.ResponseWriter, r *http.Request) {
 		s := settings.Load()
+		if isWeb(w) && s.WallpaperDir != "" && !s.WallpaperOff {
+			rotateWallpaperDir()
+			s = settings.Load()
+		}
 		// and the text size, which the Mac's header measures against the
 		// traffic lights
 		boot := map[string]any{"lang": s.Lang, "theme": s.Theme, "textSize": s.TextSize, "web": isWeb(w)}
@@ -1720,8 +1744,11 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		out = append(out, markBoot(markOf(s))...)
 		if css := lookCSS(s); css != "" {
 			c, _ := json.Marshal(css)
+			// Resolve the wallpaper URL against document.baseURI so var(--ground)
+			// and var(--frost) work in stylesheets under plugins/<name>/ too,
+			// while still honoring subpath mounts like /magpie/ (chen on Discord).
 			out = append(out, `(function(){var e=document.createElement("style");e.id="lookCSS";e.textContent=`...)
-			out = append(append(out, c...), ";document.head.appendChild(e)})();\n"...)
+			out = append(append(out, c...), `;if(e.textContent.indexOf('url("api/appearance/wallpaper')>=0)e.textContent=e.textContent.replace(/url\("api\/appearance\/wallpaper/g,function(){return 'url("'+new URL("api/appearance/wallpaper",document.baseURI).href});document.head.appendChild(e)})();`+"\n"...)
 		}
 		if _, ok := boot["timeZone"]; ok {
 			if js, err := fs.ReadFile(staticFS(), "tzshim.js"); err == nil {
@@ -2255,6 +2282,10 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		if (in.Dock != cur.Dock || in.DockWindow != cur.DockWindow || in.DockNever != cur.DockNever) && onDock != nil {
 			onDock(in)
+		}
+		// the bird showing requests in flight, or not, from now
+		if in.TrayNoActivity != cur.TrayNoActivity && onTrayBusy != nil {
+			onTrayBusy()
 		}
 		// the cards the menu bar shows, any of them (TrayUsage is only the first),
 		// how often, with their logos or not (Claude's or Anthropic's), beside the bird or not, as
@@ -2891,6 +2922,26 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, settingsState())
 	})
+	// an agent's own masking (settings.AgentRedact, rgb_cn on X): Mode
+	// follow, on or off, as a gateway key's (access.RedactFor has the
+	// order)
+	mux.HandleFunc("POST /api/settings/agent-redact", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Agent, Mode string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		a, err := agent.Find(in.Agent)
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := access.SetAgentRedact(a.ListsFor(), in.Mode); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
 	// takes out of Codex's config the keys it reads before Long
 	// conversations (agent.CodexCompactHeld), on the user's click
 	mux.HandleFunc("POST /api/settings/codex-compact-held/drop", func(rw http.ResponseWriter, r *http.Request) {
@@ -3129,6 +3180,20 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			return
 		}
 		if err := provider.SetCodexClient(in.Client); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// OpenAI's Daybreak on a ChatGPT account's requests: "" as each asks,
+	// "on" or "off" (IcyLiqu1d on X)
+	mux.HandleFunc("POST /api/settings/codex-daybreak", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct{ Daybreak string }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := provider.SetCodexDaybreak(in.Daybreak); err != nil {
 			fail(rw, err)
 			return
 		}
@@ -4696,6 +4761,7 @@ func state() stateJSON {
 		}
 	}
 	s.Recovered = lastgood.Recovered()
+	s.NetFS = netfsMounts()
 	return s
 }
 
@@ -5049,6 +5115,12 @@ func fail(rw http.ResponseWriter, err error) {
 	var agyRunning *provider.AgyRunning
 	if errors.As(err, &agyRunning) {
 		out["code"], out["said"], out["pids"], out["plugin"] = "agy_running", agyRunningSaid(*agyRunning), joinPIDs(append(slices.Clone(agyRunning.PIDs), agyRunning.Plugin...)), joinPIDs(agyRunning.Plugin)
+	}
+	// a Take over of a project's own skill turned down (git keeps it,
+	// the library has another by its name): why, in the reader's language
+	var refused *library.TakeOverRefused
+	if errors.As(err, &refused) {
+		out["code"], out["said"], out["name"] = "take_over", refused.Said, refused.Name
 	}
 	var agyTurn *provider.AgyTurnError
 	if errors.As(err, &agyTurn) {

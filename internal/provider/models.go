@@ -311,7 +311,7 @@ func (p Provider) live() ([]catalog.Model, time.Time, bool) {
 	}
 	// the list read, not a copy: every caller only reads it, as one held
 	// is shared by a request's callers anyway
-	l := heldOf("fetched:"+p.ID, func() live { ms, at, ok := catalog.LiveShared(p.ID); return live{ms, at, ok} })
+	l := heldOf(heldKey("fetched:", p.ID), func() live { ms, at, ok := catalog.LiveShared(p.ID); return live{ms, at, ok} })
 	return l.ms, l.at, l.ok
 }
 
@@ -382,7 +382,7 @@ func (p Provider) liveAll() ([]catalog.Model, bool) {
 		ms []catalog.Model
 		ok bool
 	}
-	l := heldOf("fetched-all:"+p.ID, func() live { ms, ok := catalog.LiveAll(p.ID); return live{ms, ok} })
+	l := heldOf(heldKey("fetched-all:", p.ID), func() live { ms, ok := catalog.LiveAll(p.ID); return live{ms, ok} })
 	return l.ms, l.ok
 }
 
@@ -2245,7 +2245,7 @@ func (p Provider) exposedOf(avail []catalog.Model) []catalog.Model {
 	// Free only: every model the list marks free, none of them cut at
 	// manyModels, as the picks the editor's Free only button made weren't
 	if p.FreeOnly {
-		return p.FreeOf(settings.Shared(), avail)
+		return p.FreeOf(heldSettings(), avail)
 	}
 	return p.firstMany(avail)
 }
@@ -2353,9 +2353,123 @@ func (p Provider) NoAPI() func(model string) bool {
 	if len(speaks) == 0 {
 		return func(string) bool { return false }
 	}
-	return func(model string) bool {
-		apis := p.apisAmong(speaks, model)
+	// Read the provider's live list, effort families and model API overrides
+	// once for the whole provider rather than once per model in exposedOf.
+	isPlugin := p.IsPlugin()
+	isVertex := p.IsVertex()
+	isBedrock := p.IsBedrock()
+	isOpenCode := p.IsOpenCode()
+	isCopilot := p.ID == "copilot"
+	dashScope := p.Chat != "" && p.DashScope()
+	var modelAPIs map[string]string
+	if len(speaks) >= 2 && !isVertex && len(p.modelAPIs) == 0 {
+		modelAPIs = heldSettings().ModelAPIs
+	}
+	hasAPIOverride := len(speaks) >= 2 && !isVertex && (len(p.modelAPIs) > 0 || len(modelAPIs) > 0)
+	var byID map[string][]catalog.Model
+	var fams *relayFamilies
+	var modelIDs localIDs
+	hasLiveAPIs := false
+	if !isPlugin && p.lists() {
+		byID = catalog.LiveByIDs(p.ID)
+		for _, ms := range byID {
+			for _, m := range ms {
+				if len(m.APIs) > 0 {
+					hasLiveAPIs = true
+					break
+				}
+			}
+			if hasLiveAPIs {
+				break
+			}
+		}
+		if hasLiveAPIs && p.foldsEfforts() {
+			if fams = p.relayFamilies(); fams != nil {
+				modelIDs = modelIDsOf(p.ID)
+			}
+		}
+	}
+	if !hasAPIOverride && !isPlugin && !hasLiveAPIs && !dashScope && !isCopilot && !isVertex && !isBedrock && !isOpenCode {
+		return func(string) bool { return false }
+	}
+	prefix := p.ID + "/"
+	speaksAny := func(apis []Protocol) bool {
 		return len(apis) > 0 && !slices.ContainsFunc(speaks, func(s Protocol) bool { return slices.Contains(apis, s) })
+	}
+	return func(model string) bool {
+		if hasAPIOverride {
+			var proto Protocol
+			if len(p.modelAPIs) > 0 {
+				proto = p.modelAPIs[model]
+			} else {
+				proto = Protocol(modelAPIs[prefix+model])
+			}
+			if proto != "" {
+				if resolved, ok := p.modelAPIAmong(len(speaks), proto); ok {
+					return !slices.Contains(speaks, resolved)
+				}
+			}
+		}
+		if isPlugin {
+			return speaksAny(p.pluginAPIs(model))
+		}
+		if hasLiveAPIs {
+			own := p.OwnModelID(model)
+			ms := byID[own]
+			if len(ms) == 0 && own == model && fams != nil {
+				if f := fams.by[model]; f != nil && !f.bare && familyFolds(f, modelIDs) {
+					ms = byID[f.def()]
+				}
+			}
+			for _, m := range ms {
+				if len(m.APIs) > 0 {
+					for _, a := range m.APIs {
+						if slices.Contains(speaks, Protocol(a)) {
+							return false
+						}
+					}
+					return true
+				}
+			}
+		}
+		if dashScope && strings.Contains(model, "/") {
+			return !slices.Contains(speaks, Chat)
+		}
+		if isCopilot {
+			if apis := copilotSeenAPIs(model); len(apis) > 0 {
+				return speaksAny(apis)
+			}
+		}
+		if isVertex {
+			if VertexPartner(model) {
+				return !slices.Contains(speaks, Chat)
+			}
+			if VertexClaude(model) {
+				return !slices.Contains(speaks, Anthropic)
+			}
+			return !slices.Contains(speaks, Gemini)
+		}
+		if isBedrock {
+			if bedrockClaude(model) {
+				return !slices.Contains(speaks, Anthropic)
+			}
+			if bedrockGPT(model) && p.Responses != "" {
+				return !slices.Contains(speaks, Responses) && !slices.Contains(speaks, Chat)
+			}
+			return !slices.Contains(speaks, Chat)
+		}
+		if isOpenCode {
+			cats := p.openCodeCatalogs()
+			if p.ZenFreeOnGo(model) {
+				cats = []string{"opencode"}
+			}
+			for _, c := range cats {
+				if a := catalog.APIOf(c, model); a != "" {
+					return !slices.Contains(speaks, Protocol(a))
+				}
+			}
+		}
+		return false
 	}
 }
 
@@ -2419,6 +2533,12 @@ func (p Provider) PicksOf(avail []catalog.Model) []string {
 // agents' picker). A group listed at Save and left unpicked stays out.
 func (p Provider) withNewlyListed(picks []string, avail []catalog.Model) []string {
 	if len(avail) == 0 {
+		return picks
+	}
+	if p.PickedFrom == nil && p.Account == nil {
+		// a provider of keys without PickedFrom is served its picks as they
+		// are (below): asked before the set of them is built, not after,
+		// for every look of every such provider of the Providers page
 		return picks
 	}
 	remote := p.IsRemoteMagpie()
@@ -2502,7 +2622,7 @@ func (p Provider) Efforts(model string) []string {
 	if all := p.Known(model); len(all) > 0 {
 		return all
 	}
-	return effortsKept(nil, settings.Shared().ModelEfforts[p.ID+"/"+model])
+	return effortsKept(nil, heldSettings().ModelEfforts[p.ID+"/"+model])
 }
 
 // Thinks reports whether the model reasons: it has levels, its list says
@@ -3494,7 +3614,59 @@ func MakerPrice(model string) (catalog.Price, bool) {
 			}
 		}
 	}
+	// Tencent Hy's free models at no cost: a call on one came to Usage
+	// with tokens and no cost (lingran7031 on X), as no maker's catalog
+	// lists them (hyFree)
+	for _, m := range names {
+		if hyFree(strings.ToLower(strings.TrimSpace(m))) {
+			return catalog.Price{}, true
+		}
+	}
 	return catalog.Price{}, false
+}
+
+// hyFree is whether the lower-cased id l is one of Tencent Hy's free
+// models: a hy<version> id that ends in free, with a path too
+// (opencode/hy4-flash-free). OpenCode Zen serves hy4-flash-free, hy3-free
+// and hy3-preview-free at $0 (models.dev's opencode, its /zen/v1/models,
+// read 2026-12-21), and WorkBuddy lists hy4flash-free as "Hy4 flash
+// (FREE)" at x0.00 credits; Tencent's own catalogs (tencent-tokenhub,
+// tencent-token-plan) sell none of them, so a call read from a session
+// file, which names no provider, was unpriced. Only a hy<version> id:
+// another vendor's -free model no catalog prices stays unpriced, as a
+// free tier at one provider says nothing of the model's price elsewhere.
+// Not WorkBuddy's dated trials (hy4-free-trial-202609), whose price
+// nothing lists.
+func hyFree(l string) bool {
+	return strings.HasSuffix(l, "free") && hyID(l[strings.LastIndexByte(l, '/')+1:])
+}
+
+// hyID is whether the lower-cased id's last part, last, is one of
+// Tencent Hy's: hy and a version, as hy4, hy4-flash and hy3-preview.
+// hy-mt3-pro, a translation model priced of its own, is not.
+func hyID(last string) bool {
+	return len(last) > len("hy") && strings.HasPrefix(last, "hy") && last[len("hy")] >= '0' && last[len("hy")] <= '9'
+}
+
+// hyPreviewBase is the Tencent Hy model the lower-cased id l is the
+// preview of, and whether it is one: hy4-preview is hy4, with a path too
+// (aihubmix/hy4-preview). Tencent retired hy4-preview on 2026-12-07 and
+// models.dev took it out of its own catalogs on 12-12 (its 9e0daa58d2), so
+// no maker priced it and its calls had tokens and no cost (lingran7031 on
+// X). While Tencent sold it, it priced it as its release: tencent-tokenhub
+// had hy4-preview at hy4's $0.834 in, $2.501 out and $0.042 cached
+// (intl.cloud.tencent.com/document/product/1300/78937, read 2026-11-24),
+// and hy3-preview at hy3's price until both were taken out or repriced
+// (models.dev be1bc709b1). A catalog that lists the preview itself keeps
+// its own price, as the id is looked up first. Only a hy<version> id:
+// another vendor's preview (glm-5-preview) can be priced apart from its
+// release.
+func hyPreviewBase(l string) (string, bool) {
+	base, ok := strings.CutSuffix(l, "-preview")
+	if !ok || !hyID(base[strings.LastIndexByte(base, '/')+1:]) {
+		return "", false
+	}
+	return base, true
 }
 
 // KimiCodeSessionModel is the Kimi Code model a call in Kimi Code's own
@@ -3802,9 +3974,11 @@ func (p Provider) PriceAtFree(s settings.Settings, model string, at time.Time, f
 }
 
 // tariffOf is a price without a rate window's rate: what the user set
-// for the model as they set it, else the provider's list price, else its
-// maker's, each at the price rate. Either is doubled in the peak hours of
-// a vendor that bills by the hour (PeakOf).
+// for the model as they set it, else, for a key of a new-api relay whose
+// prices were read, the relay's own price at the key's group and top-up
+// rate (relayPriced), else the provider's list price, else its maker's,
+// each at the price rate. Either of those two is doubled in the peak
+// hours of a vendor that bills by the hour (PeakOf).
 func tariffOf(s settings.Settings, p Provider, known bool, model string) (catalog.Price, bool) {
 	id := p.ID
 	if pr, ok := userPrice(s, p, model); ok {
@@ -3845,6 +4019,15 @@ func tariffOf(s settings.Settings, p Provider, known bool, model string) (catalo
 			pr = withoutOneHour(pr)
 		}
 		return pr, ok
+	}
+	if p.relayPriced {
+		// a new-api relay's own price for the model, read from it, times
+		// the key's group ratio and top-up rate: what the relay bills,
+		// which its list's or maker's price times a rate is not (cheez_ai
+		// on X)
+		if pr, ok := relayPriceOf(p.ID, model); ok {
+			return pr.Times(p.relayRate), true
+		}
 	}
 	pr, ok := p.ListPrice(model)
 	if !ok {
@@ -4164,6 +4347,16 @@ func pricedNamesTo(dst []string, model string) []string {
 	if m, ok := antigravityRole(l); ok {
 		out = append(out, m)
 	}
+	// Antigravity's name of a Gemini model the Gemini API names without
+	// a generation, after each name above (gemini-4-helium-tiered-high →
+	// gemini-4-helium → gemini-helium); the check first, as above
+	if strings.Contains(l, "helium") {
+		for i, n := len(dst), len(out); i < n; i++ {
+			if m, ok := agyGeminiName(strings.ToLower(strings.TrimSpace(out[i]))); ok && !slices.Contains(out, m) {
+				out = append(out, m)
+			}
+		}
+	}
 	// a Grok id's serving name, the model's own id after each name above
 	// that is one (grok-4.7-build, grok-4.7-build@500k → grok-4.7); the
 	// check first, as every model of every provider's list is priced on
@@ -4171,6 +4364,15 @@ func pricedNamesTo(dst []string, model string) []string {
 	if strings.Contains(l, "-build") {
 		for i, n := len(dst), len(out); i < n; i++ {
 			if base, ok := grokBuildBase(strings.ToLower(strings.TrimSpace(out[i]))); ok && !slices.Contains(out, base) {
+				out = append(out, base)
+			}
+		}
+	}
+	// a Tencent Hy preview's release, after each name above
+	// (hyPreviewBase: hy4-preview → hy4); the check first, as above
+	if strings.Contains(l, "-preview") {
+		for i, n := len(dst), len(out); i < n; i++ {
+			if base, ok := hyPreviewBase(strings.ToLower(strings.TrimSpace(out[i]))); ok && !slices.Contains(out, base) {
 				out = append(out, base)
 			}
 		}
@@ -4202,6 +4404,36 @@ func grokBuildBase(l string) (string, bool) {
 		return "", false
 	}
 	return base, true
+}
+
+// agyGeminiNames are Antigravity's ids of Gemini models whose Gemini API
+// id names no generation, by that id. yapechan on Discord: Usage showed
+// gemini-4-helium with tokens and no cost. Antigravity lists it beside
+// gemini-4-hydrogen and gemini-4-neon; Google's Gemini API, and models.dev's
+// google and google-vertex entries, name it gemini-helium (released
+// 2026-12-18, $1.50 in, $7.50 out, $0.075 cached, as Gemini 4 Hydrogen).
+var agyGeminiNames = map[string]string{
+	"gemini-4-helium": "gemini-helium",
+}
+
+// AntigravityGeminiName is the Gemini API's id of the Gemini model id is
+// Antigravity's name of (gemini-4-helium is gemini-helium), and whether it
+// is one: usage reads a reply naming one for a request of the other as the
+// model asked for, not another swapped in (NT51014991 on X, 12-21).
+func AntigravityGeminiName(id string) (string, bool) {
+	return agyGeminiName(strings.ToLower(strings.TrimSpace(id)))
+}
+
+// agyGeminiName is the Gemini API's id of the Gemini model the
+// lower-cased id l is Antigravity's name of, under l's route prefix, and
+// whether it is one.
+func agyGeminiName(l string) (string, bool) {
+	i := strings.LastIndexByte(l, '/') + 1
+	m, ok := agyGeminiNames[l[i:]]
+	if !ok {
+		return "", false
+	}
+	return l[:i] + m, true
 }
 
 // geminiTrialBase is the Gemini model the lower-cased id l is the trial
@@ -4780,7 +5012,7 @@ func heldOffEntries() []Entry {
 // entriesOf is the catalog of the providers of, less the models off reports.
 func entriesOf(of func(Provider) bool, off func(pid, model string) bool) []Entry {
 	var out []Entry
-	s := settings.Shared()
+	s := heldSettings()
 	gone := retiredNow() // its vendor said it is retired (retired.go)
 	for _, p := range All() {
 		if !of(p) || p.DecideOnly() { // a dedicated decision API only routes
@@ -4861,7 +5093,14 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 		Images: images, ImageInput: imageInput, Context: ctx, WindowSet: p.ContextOf(m.ID) > 0, MaxContext: m.MaxContext, Output: output, OutputSet: outputOf(s, p.ID, m.ID) > 0, Free: m.Free, Rate: m.Rate, RateWas: m.RateWas, Tag: m.Tag, Tiers: m.Tiers, Released: m.Released,
 		Inputs: InputsOf(m), Outputs: m.OutputModalities, Codex: m.Codex, AgentsV1: m.AgentsV1,
 		AlwaysThinks: m.AlwaysThinks, DynamicTools: m.DynamicTools, DefaultEffort: m.DefaultEffort}
-	if lv, ok := catalog.CodexLevels(m.Codex); ok {
+	lv, ok := catalog.CodexLevels(m.Codex)
+	// A relay's Codex entry with empty supported_reasoning_levels (e.g.
+	// LiteLLM's minimal Codex response for DeepSeek/GLM/Gemini models,
+	// #10989, #8230) leaves reasoning levels unspecified rather than saying
+	// the model has none: keep effortsOf(m). A non-empty list, or another
+	// magpie's own empty list, still wins over models.dev.
+	codexLevels := ok && (len(lv) > 0 || p.IsRemoteMagpie())
+	if codexLevels {
 		// the levels the vendor lists the model at in Codex's shape are
 		// its word, over models.dev's for the same id (Decorate)
 		e.Efforts = lv
@@ -4899,7 +5138,7 @@ func sharedEntry(p *Provider, m catalog.Model, s settings.Settings) Entry {
 	// already. Its subagents take their tasks as text from a magpie-served
 	// lead, so Codex is told V2 for it, where Ultra hands work to them
 	// (codexcat.Entries).
-	if len(override) == 0 && (p.Account == nil || p.Account.Agent != "codex") && len(m.Codex) == 0 {
+	if len(override) == 0 && (p.Account == nil || p.Account.Agent != "codex") && !codexLevels {
 		e.Efforts = withUltra(m.ID, e.Efforts)
 		e.AgentsV2 = slices.Contains(e.Efforts, "ultra")
 	}
@@ -5245,7 +5484,7 @@ func ListedWindow(m catalog.Model) int {
 // is the user's word on it, larger or not. The catalog's entries and the
 // Providers page's model lists both read it, so the page shows the window
 // agents are told.
-func (p Provider) WindowOf(m catalog.Model) int { return p.windowIn(m, settings.Shared()) }
+func (p Provider) WindowOf(m catalog.Model) int { return p.windowIn(m, heldSettings()) }
 
 // WindowIn is WindowOf with the settings s already read.
 func (p Provider) WindowIn(m catalog.Model, s settings.Settings) int { return p.windowIn(m, s) }

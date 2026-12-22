@@ -250,11 +250,20 @@ type Provider struct {
 	// with the agent's bytes (the model alone named as the plugin knows
 	// it), its path's query and its headers, none of magpie's changes;
 	// the reply goes back as it came (gateway/plugin_as_sent.go).
-	Passthrough bool    `json:"passthrough,omitempty"`
-	SignedIn    bool    `json:"signedIn"`
-	AuthType    string  `json:"authType"`
-	AccountID   string  `json:"accountId"`
-	Models      []Model `json:"models"`
+	Passthrough bool `json:"passthrough,omitempty"`
+	// Compaction declares support for Responses compaction_trigger and sealed items.
+	// The user still enables it with provider.Provider.NativeCompaction.
+	Compaction bool `json:"compaction,omitempty"`
+	// Seals says the provider's upstream seals a Codex V2 lead's subagent
+	// tasks as the ChatGPT backend does and opens them again on any of its
+	// accounts (encrypted_function_args, an agent_message's
+	// encrypted_content): its config hook set seals on it. A sealed task
+	// then goes back to it as to a relay of that backend (#10456).
+	Seals     bool    `json:"seals,omitempty"`
+	SignedIn  bool    `json:"signedIn"`
+	AuthType  string  `json:"authType"`
+	AccountID string  `json:"accountId"`
+	Models    []Model `json:"models"`
 	// ListKept says Models are the last good list, kept because this
 	// answer fell back (keepListed). The relist loop asks soon once, then
 	// leaves a plugin that keeps falling back on its normal interval.
@@ -1668,6 +1677,8 @@ type Authorization struct {
 	// Opened is a page the plugin (its vendor's CLI) opened already, not
 	// to be opened again
 	Opened bool `json:"opened"`
+	// Parallel is a code method that keeps each authorization independent.
+	Parallel bool `json:"parallel"`
 }
 
 // NewAccount is the account a sign-in goes to when it is a new one: the
@@ -1711,6 +1722,19 @@ func authorize(ctx context.Context, provider string, method int, inputs map[stri
 		return Authorization{}, failure(r.Error)
 	}
 	return r.Authorization, nil
+}
+
+// CancelAuthorization releases a code the user never submitted. A stopped
+// host took all its sessions with it; don't start one for cleanup.
+func CancelAuthorization(session string) {
+	hostMu.Lock()
+	h := current
+	hostMu.Unlock()
+	if h != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = h.call(ctx, "cancelAuthorization", map[string]string{"session": session}, nil)
+	}
 }
 
 // Saved is where a sign-in was kept: the provider (a plugin may sign in

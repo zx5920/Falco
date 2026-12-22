@@ -168,6 +168,7 @@ var projectSkillsDirs = map[string]string{
 	"droid":       ".agents/skills",
 	"cline":       ".agents/skills",
 	"dsh":         ".agents/skills",
+	"dsh-desktop": ".agents/skills",
 	"ds-bot":      ".agents/skills",
 	"dim":         ".agents/skills",
 	"bub":         ".agents/skills",
@@ -306,6 +307,8 @@ func (l *Library) syncFolder(p *Project, res *Result, hubs map[string]*Server) {
 	p.Placed = placed
 	l.syncProjectMCP(p, hubs, func(what string, err error) {
 		res.Problems = append(res.Problems, Problem{Agent: p.Dir, What: "project:" + what, Error: err.Error()})
+	}, func(what string, err error) {
+		res.unfit(p.Dir, "project:"+what, err)
 	})
 	l.syncSkillsOff(p, fail)
 	l.syncProjectSubagents(p, func(what string, err error) { fail(what, err) })
@@ -829,6 +832,7 @@ func projectViews(l *Library, problems []Problem) []ProjectView {
 			v.Missing = true
 		} else {
 			v.Own = p.ownResources()
+			l.ownInLibrary(p, v.Own["skills"])
 			v.DshRoot = dshProjectRoot(p.Dir)
 		}
 		for _, x := range problems {

@@ -165,6 +165,12 @@ type Model struct {
 	// (#1234); in a provider plugin's, the tiers it says its vendor serves
 	// the model at (#2514).
 	Tiers []string `json:",omitempty"`
+	// Cyber, in one ChatGPT account's own model list, are the Cyber access
+	// programs its list offers the account on the model, of those Codex
+	// knows: "standard", "daybreak_blue", "daybreak_red" (OpenAI's
+	// Daybreak; codex-rs ModelAccessPrograms.cyber). A request asks one by
+	// access_programs (provider.CodexDaybreak).
+	Cyber []string `json:",omitempty"`
 	// OwnTier is set on a model of a provider the user added by its
 	// address, which the gateway sends the tier Codex asks for as it is
 	// (gateway Request.Tier): Codex offers it the tiers of its own entry
@@ -664,17 +670,29 @@ func Window(n int) int {
 
 var modelsDevURL = "https://models.dev/api.json" // a var for tests
 
+type loadedCatalog struct {
+	mdev map[string]mdProvider
+	gen  int
+}
+
 var (
 	// loadMu guards loading and Reset: a background Sync (fresh.go) resets
-	// while a call is pricing its model
-	loadMu sync.Mutex
-	loaded bool
+	// while a call is pricing its model. Once loaded, loadedSnap serves
+	// loadGen's fast path lock-free so hot readers do not stampede on loadMu
+	// (#10997).
+	loadMu     sync.Mutex
+	loaded     bool
+	loadedSnap atomic.Pointer[loadedCatalog]
 	// built are Provider's lists of this load, by provider: dsh's wiring
 	// asks for them every 30 seconds, and each built every model again.
-	// gen counts Resets, so a list built from an older load isn't kept.
-	built map[string][]Model
-	gen   int
-	mdev  map[string]mdProvider
+	// builtMu lets concurrent readers share hits without contending on loadMu.
+	// gen counts Resets/idle drops; builtGen counts Resets only (built survives
+	// dropIdleLoad).
+	builtMu  sync.RWMutex
+	built    map[string][]Model
+	builtGen int
+	gen      int
+	mdev     map[string]mdProvider
 	// images are the models, by bare id, most of the providers serving
 	// them say take images (a few mislabel a text model)
 	images map[string]bool
@@ -753,9 +771,16 @@ func load() map[string]mdProvider {
 // loadGen is load with the Reset count it was loaded at, read under the
 // same lock, so what is built of it is kept for that load alone.
 func loadGen() (map[string]mdProvider, int) {
+	if snap := loadedSnap.Load(); snap != nil {
+		loadUsed()
+		return snap.mdev, snap.gen
+	}
 	loadMu.Lock()
 	defer loadMu.Unlock()
 	loadUsed()
+	if snap := loadedSnap.Load(); snap != nil {
+		return snap.mdev, snap.gen
+	}
 	if !loaded {
 		loaded = true
 		func() {
@@ -1029,6 +1054,7 @@ func loadGen() (map[string]mdProvider, int) {
 			}
 		}()
 	}
+	loadedSnap.Store(&loadedCatalog{mdev: mdev, gen: gen})
 	return mdev, gen
 }
 
@@ -1038,8 +1064,12 @@ func loadGen() (map[string]mdProvider, int) {
 // for a moment, and would answer for the old catalog meanwhile.
 func Reset() {
 	loadMu.Lock()
+	loadedSnap.Store(nil)
 	loaded = false
+	builtMu.Lock()
 	built = nil
+	builtGen++
+	builtMu.Unlock()
 	gen++
 	resets.Add(1)
 	mdev, images, inputs, windows, outputs, efforts, thinks, names, listed, canonical, labs, normal = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
@@ -1617,22 +1647,22 @@ func Provider(id string) []Model {
 // reads it: every provider's model list is built from it on each look at
 // the catalog, and the copies were a third of what building them took.
 func ProviderShared(id string) []Model {
-	loadMu.Lock()
+	builtMu.RLock()
 	out, ok := built[id]
-	at := gen
-	loadMu.Unlock()
+	at := builtGen
+	builtMu.RUnlock()
 	if ok {
 		return out
 	}
 	out = slices.Clip(provider(load(), id))
-	loadMu.Lock()
-	if at == gen {
+	builtMu.Lock()
+	if at == builtGen {
 		if built == nil {
 			built = map[string][]Model{}
 		}
 		built[id] = out
 	}
-	loadMu.Unlock()
+	builtMu.Unlock()
 	return out
 }
 
@@ -2970,15 +3000,25 @@ func bareID(id string) string {
 }
 
 // bedrockGeos are the geographies a Bedrock inference profile's id starts
-// with.
+// with. unprofiled spells them again as a switch;
+// TestUnprofiledAsEachGeography holds the two the same.
 var bedrockGeos = []string{"global.", "us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "ca.", "in."}
 
 // unprofiled is a Bedrock inference profile's id without its geography
 // (apac.anthropic.claude-opus-5-5 is anthropic.claude-opus-5-5): models.dev
 // lists each model in only some of them, the model id in all.
+//
+// Each geography ends at its one ".", so only what is before b's first
+// "." can be one: asked of every id's window, price and name, trying the
+// nine prefixes in turn was 1.4% of a Providers poll.
 func unprofiled(b string) (string, bool) {
-	for _, g := range bedrockGeos {
-		if r, ok := strings.CutPrefix(b, g); ok && strings.Contains(r, ".") {
+	i := strings.IndexByte(b, '.')
+	if i < 0 {
+		return "", false
+	}
+	switch b[:i+1] {
+	case "global.", "us.", "us-gov.", "eu.", "apac.", "jp.", "au.", "ca.", "in.":
+		if r := b[i+1:]; strings.Contains(r, ".") {
 			return r, true
 		}
 	}
@@ -3030,7 +3070,7 @@ func textModel(m mdModel) bool {
 			return false
 		}
 	}
-	id := m.ID
+	id := bareID(m.ID)
 	for _, bad := range []string{"embed", "-tts", "image", "audio", "-live", "robotics", "computer-use", "deep-research", "transcribe", "realtime", "moderation", "whisper", "dall-e", "sora"} {
 		if strings.Contains(id, bad) {
 			return false
@@ -3061,7 +3101,7 @@ func draws(m mdModel) bool {
 // its spelling there (#2071). SenseNova's U1 models (sensenova-u1.5-lite,
 // -fast) draw only, on its images API (lileo0668 on Discord).
 func DrawsID(id string) bool {
-	id = strings.ToLower(id)
+	id = bareID(id)
 	if FilmsID(id) || namesVideo(id) {
 		return false
 	}
@@ -3079,11 +3119,11 @@ func DrawsID(id string) bool {
 // generators (Hy-Image-3.5-preview) draw on its images API too (#4913).
 // Z-Image draws on DashScope's native image API, not chat (#7834).
 func ImagesAPI(id string) bool {
-	id = strings.ToLower(id)
+	id = bareID(id)
 	if FilmsID(id) || namesVideo(id) {
 		return false
 	}
-	if m := bareID(id); m == "z-image" || strings.HasPrefix(m, "z-image-") {
+	if id == "z-image" || strings.HasPrefix(id, "z-image-") {
 		return true
 	}
 	for _, w := range []string{"gpt-image", "chatgpt-image", "dall-e", "imagen", "imagine", "muse-image", "qwen-image", "wanx", "wan2", "seedream", "cogview", "flux", "stable-diffusion", "sdxl", "kolors", "hidream", "sensenova-u1", "hy-image", "h3-image"} {
@@ -3104,7 +3144,7 @@ func ImagesAPI(id string) bool {
 // Seedance at its tasks (gateway arkVideoModel), a MiniMax key's H3
 // (video_minimax.go), and a model the user says makes videos (#1399).
 func FilmsID(id string) bool {
-	return strings.Contains(strings.ToLower(id), "sora")
+	return strings.Contains(bareID(id), "sora")
 }
 
 // namesVideo is whether a model's id has the word video, t2v or i2v in
@@ -3117,6 +3157,9 @@ func FilmsID(id string) bool {
 // the user marks them Video, unless the list says their kind
 // (xaiFilms for xAI's own). A word, not a substring: cogvideox stays.
 func namesVideo(id string) bool {
+	if i := strings.LastIndexByte(id, '/'); i >= 0 {
+		id = id[i+1:]
+	}
 	n := len(id)
 	for i := range n {
 		if id[i] >= 0x80 {
@@ -3390,7 +3433,7 @@ func Providers() []string {
 func CodexHome() string { return appdir.CodexHome() }
 
 // CodexModelsCache is the model list Codex CLI keeps, under CodexHome.
-func CodexModelsCache() string { return filepath.Join(CodexHome(), "models_cache.json") }
+func CodexModelsCache() string { return appdir.Join(CodexHome(), "models_cache.json") }
 
 // Codex returns the models Codex itself lists, straight from the cache the
 // Codex CLI writes; there is no compiled-in list to fall back to.

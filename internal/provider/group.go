@@ -309,15 +309,17 @@ type Group struct {
 	// user picked it on the group's card; "" is its first. It is kept
 	// while the group routes otherwise, for when it is manual again.
 	Pick string `json:"pick,omitempty"`
-	// First is the account a request to the group goes to first, ahead
-	// of the order its routing gives, as "<provider>/<account id>" (an
-	// account's or key's stable id, as Accounts has it): an account the
-	// user clicked on the Routing page to jump the queue (FirstInGroup,
-	// xiaoyumuxi on Discord). The gateway puts it first of what its
-	// routing chose (jumpFirst); the rules that move one behind still
-	// do, so used up, rate limited or resting it goes behind and the
-	// rest go in their own order. "" for none. Only FirstInGroup
-	// changes it: a save keeps it as it was.
+	// First is what a request to the group goes to first, ahead of the
+	// order its routing gives: either one account/key as
+	// "<provider>/<account id>" (an account's or key's stable id, as
+	// Accounts has it; xiaoyumuxi on Discord) or a folded parent member
+	// group as "member:<provider>/<model>" (or with ":<effort>"; chen on
+	// Discord). The gateway puts it first of what its routing chose
+	// (jumpFirst) — for a member group, all of its accounts/keys in their
+	// planned order; the rules that move one behind still do, so used up,
+	// rate limited or resting it goes behind and the rest go in their own
+	// order. "" for none. Both kinds share one field and are mutually
+	// exclusive. Only FirstInGroup changes it: a save keeps it as it was.
 	First string `json:"first,omitempty"`
 	// Review is the member that reviews the group's final answers (an
 	// Advisor Gate, as Switchyard calls it): a reply of any other member
@@ -434,6 +436,15 @@ type Group struct {
 	// asked for ("high" → "xhigh"): see groupeffortmap.go. A level not in
 	// a member's map is sent as asked.
 	EffortMaps map[string]map[string]string `json:"effortMaps,omitempty"`
+	// GroupEfforts are, for the groups in the group (their "group/<id>"
+	// members) the user set at a level of their own, that level: every
+	// model a request reaches through that member is asked for it, over
+	// the nested group's own efforts, rules and picks (tmr11235 on X: a
+	// group in a group could only follow it). The nested group used on
+	// its own, or through another member, reasons as it says. Kept apart
+	// from the member's id, as Fast is, so a version before it still
+	// routes to the member. See groupeffortgroup.go.
+	GroupEfforts map[string]string `json:"groupEfforts,omitempty"`
 	// Family is a tag the group goes by in which agents are shown it
 	// (settings' Visible), with its id.
 	Family string `json:"family,omitempty"`
@@ -687,7 +698,7 @@ func cloneGroups(gs []Group) []Group {
 		g.Off, g.Levels, g.Fast, g.Ultra, g.Standard = slices.Clone(g.Off), slices.Clone(g.Levels), slices.Clone(g.Fast), slices.Clone(g.Ultra), slices.Clone(g.Standard)
 		g.Accounts, g.Seen, g.Keys = slices.Clone(g.Accounts), slices.Clone(g.Seen), slices.Clone(g.Keys)
 		g.Former, g.ClassifierMore = slices.Clone(g.Former), slices.Clone(g.ClassifierMore)
-		g.Weights, g.Caps = maps.Clone(g.Weights), maps.Clone(g.Caps)
+		g.Weights, g.Caps, g.GroupEfforts = maps.Clone(g.Weights), maps.Clone(g.Caps), maps.Clone(g.GroupEfforts)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return m })
 		if g.IntentSure != nil {
 			v := *g.IntentSure
@@ -825,6 +836,12 @@ func withoutRemoved(g Group, have map[string]bool) Group {
 		}
 		return m
 	})
+	g.GroupEfforts = renamedGroupEfforts(g.GroupEfforts, func(m string) string {
+		if gone(m) {
+			return ""
+		}
+		return m
+	})
 	return g
 }
 
@@ -909,6 +926,7 @@ func (g Group) own() Group {
 	g.Former = slices.Clone(g.Former)
 	g.Weights = maps.Clone(g.Weights)
 	g.Caps = maps.Clone(g.Caps)
+	g.GroupEfforts = maps.Clone(g.GroupEfforts)
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return m })
 	g.Rules = slices.Clone(g.Rules)
 	for i, r := range g.Rules {
@@ -1047,7 +1065,7 @@ func GroupSlug(name string) string {
 // AutoGroupID of the model the user said it is the same as (settings'
 // ModelSameAs), else of its own id.
 func AutoGroupOf(pid, model string) string {
-	return "auto-" + Slug(mergeKey(pid, model, settings.Shared().ModelSameAs))
+	return "auto-" + Slug(mergeKey(pid, model, heldSettings().ModelSameAs))
 }
 
 // entryGroupOf is AutoGroupOf of one of the catalog's models, by the name
@@ -1391,7 +1409,7 @@ func AutoStandInFor(agent, id string) (string, bool) {
 		return "", false // removed, or the user's
 	}
 	var first, kept string
-	same := settings.Shared().ModelSameAs
+	same := heldSettings().ModelSameAs
 	for _, e := range entries {
 		// or the group its own id made before it merged by another
 		// (Group.Former): an agent on auto/gmodel once Qoder's gmodel is
@@ -1846,11 +1864,14 @@ func groupForIn(all []Group, id string) (string, bool) {
 // client the user typed the group's name into (ZCode's own model field)
 // asks for it so, and a group renamed keeps its id (MOMO on Discord: "DS
 // Flash" was 404 once group set name= gave it that name). The name is
-// matched as the id is, by its slug; only one group may have it, and a
-// model a provider serves by that id is the provider's, not the group's.
+// matched as the id is, by its slug; one with no slug (a name in Chinese:
+// 煮酒 on Discord, whose groups ZCode lists by name) only as it is
+// written. Only one group may have it, and a model a provider serves by
+// that id is the provider's, not the group's.
 func groupNamed(all []Group, id string) (string, bool) {
+	id = strings.TrimSpace(id)
 	k := Slug(sameModel(id))
-	if k == "" {
+	if id == "" {
 		return "", false
 	}
 	var hit *Group
@@ -1858,7 +1879,7 @@ func groupNamed(all []Group, id string) (string, bool) {
 		if g.Hidden || strings.TrimSpace(g.Name) == "" {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(g.Name), id) || Slug(sameModel(g.Name)) == k {
+		if strings.EqualFold(strings.TrimSpace(g.Name), id) || k != "" && Slug(sameModel(g.Name)) == k {
 			if hit != nil {
 				return "", false // two groups go by it: neither is meant
 			}
@@ -2076,8 +2097,10 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 		}
 		return ultra
 	}
-	var walk func(g Group, path []string, via []Group, in []string, redact string)
-	walk = func(g Group, path []string, via []Group, in []string, redact string) {
+	// over is the level a group in the group was set at (GroupEfforts),
+	// the outermost's: every model reached through it is fixed at it
+	var walk func(g Group, path []string, via []Group, in []string, redact, over string)
+	walk = func(g Group, path []string, via []Group, in []string, redact, over string) {
 		redact = RedactWith(redact, g.Redact)
 		for _, id := range g.routes() {
 			if gid, ok := strings.CutPrefix(id, GroupPrefix); ok {
@@ -2090,10 +2113,15 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 				// its own copy: all may be the groups held (sharedGroupsIn),
 				// and a member's Via and EffortMap are its caller's
 				sub = cloneGroup(sub).Within(g)
-				walk(sub, append(slices.Clone(path), id), append(slices.Clone(via), sub.Live()), append(slices.Clone(in), gid, sub.ID), redact)
+				walk(sub, append(slices.Clone(path), id), append(slices.Clone(via), sub.Live()), append(slices.Clone(in), gid, sub.ID), redact, cmp.Or(over, g.GroupEffort(id)))
 				continue
 			}
 			model, effort := memberEffortIn(entries, id)
+			if over != "" {
+				// reached through a group in the group set at a level of
+				// its own: asked for it, whatever this one says
+				effort = over
+			}
 			var p Provider
 			var m, entryID string
 			var ok bool
@@ -2166,7 +2194,7 @@ func membersFound(entries []Entry, find entryOf, all []Group, g Group, off func(
 			out = append(out, mem)
 		}
 	}
-	walk(g, nil, nil, []string{g.ID}, "")
+	walk(g, nil, nil, []string{g.ID}, "", "")
 	if len(out) == 0 {
 		return nil // none, as before it was made at its size
 	}
@@ -2948,8 +2976,16 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 		return Group{}, err
 	}
 	for i, m := range g.Members {
-		if model, effort := memberEffortIn(entries, m); effort != "" && IsGroupRef(model) {
-			return Group{}, fmt.Errorf("%s is a group: its models reason as it says, so it takes no effort of its own (:%s)", model, effort)
+		// a group in the group typed at a level ("group/fast:low"): the
+		// member, and the level kept beside it (GroupEfforts), over one
+		// the caller sent for it
+		sub, level, err := groupEffortTyped(entries, m)
+		if err != nil {
+			return Group{}, err
+		}
+		if level != "" {
+			m = sub
+			g.SetGroupEffort(cleanMember(entries, sub), level)
 		}
 		g.Members[i] = cleanMember(entries, m)
 	}
@@ -2967,6 +3003,9 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 	}
 	key := func(m string) string {
 		id, _ := memberFastIn(entries, strings.TrimSpace(m))
+		if sub, level, _ := groupEffortTyped(entries, id); level != "" {
+			id = sub // a group typed at a level is the group (GroupEfforts)
+		}
 		return cleanMember(entries, id)
 	}
 	if g.Placed = placedOver(g.Members, mapEach(before, key), mapEach(members, key)); g.Placed != nil {
@@ -2986,6 +3025,9 @@ func cleanGroup(g Group, f file, whole bool) (Group, error) {
 		return Group{}, err
 	}
 	if err := cleanEffortMaps(entries, &g); err != nil {
+		return Group{}, err
+	}
+	if err := cleanGroupEfforts(entries, &g); err != nil {
 		return Group{}, err
 	}
 	var was, keysWas, formerWas []string
@@ -3477,18 +3519,49 @@ func PickGroup(id, pick string) error {
 	return store(f)
 }
 
-// FirstInGroup sends every request to a group of the user's to account
-// first ("<provider>/<account id>", Group.First), ahead of the order its
-// routing gives, from the next request on; "" lets the group's own
-// order go first again. Its conversations are routed anew at their next
-// turn (RoutedAt), as a reorder of a provider's accounts moves them.
-// Nothing else of the group changes: not its version, nor where agents'
-// lists have it. A group magpie found is the catalog's, so changing it
-// first makes it the user's.
+// FirstMemberPrefix marks a Group.First value that pins an entire folded
+// provider/model group ("member:<provider>/<model>" or with ":<effort>")
+// ahead of the group's other members, instead of one single account/key.
+const FirstMemberPrefix = "member:"
+
+// FirstMember parses a parent-group pin stored in Group.First into its
+// provider id, model id and fixed effort; ok is false for an account/key
+// pin or an invalid member reference.
+func FirstMember(first string) (providerID, model, fixed string, ok bool) {
+	first = strings.TrimSpace(first)
+	if len(first) <= len(FirstMemberPrefix) || !strings.EqualFold(first[:len(FirstMemberPrefix)], FirstMemberPrefix) {
+		return "", "", "", false
+	}
+	rest := strings.TrimSpace(first[len(FirstMemberPrefix):])
+	ref, effort := MemberEffort(rest)
+	p, m, cut := strings.Cut(ref, "/")
+	p, m = strings.TrimSpace(p), strings.TrimSpace(m)
+	if !cut || p == "" || m == "" {
+		return "", "", "", false
+	}
+	return p, m, effort, true
+}
+
+// FirstInGroup puts account ("<provider>/<account id>") or a folded parent
+// member group ("member:<provider>/<model>[:<effort>]") first in a group of
+// the user's (Group.First), ahead of the order its routing gives, from the
+// next request on; "" lets the group's own order go first again. Setting
+// either replaces the other, so an account and a parent group are never
+// pinned at once. Its conversations are routed anew at their next turn
+// (RoutedAt), as a reorder of a provider's accounts moves them. Nothing else
+// of the group changes: not its version, nor where agents' lists have it. A
+// group magpie found is the catalog's, so changing it first makes it the
+// user's.
 func FirstInGroup(id, account string) error {
 	account = strings.TrimSpace(account)
 	if account != "" {
-		if p, ref, ok := strings.Cut(account, "/"); !ok || strings.TrimSpace(p) == "" || strings.TrimSpace(ref) == "" {
+		if len(account) >= len(FirstMemberPrefix) && strings.EqualFold(account[:len(FirstMemberPrefix)], FirstMemberPrefix) {
+			p, m, effort, ok := FirstMember(account)
+			if !ok {
+				return fmt.Errorf("%q names no group member: give it as %s<provider>/<model>", account, FirstMemberPrefix)
+			}
+			account = FirstMemberPrefix + WithMemberEffort(p+"/"+m, effort)
+		} else if p, ref, ok := strings.Cut(account, "/"); !ok || strings.TrimSpace(p) == "" || strings.TrimSpace(ref) == "" {
 			return fmt.Errorf("%q names no account: give it as <provider>/<account id>", account)
 		}
 	}
@@ -3638,6 +3711,7 @@ func RenameGroup(from, to string) error {
 		}
 		f.Groups[i].Weights = renamedWeights(f.Groups[i].Weights, renamed)
 		f.Groups[i].Caps = renamedWeights(f.Groups[i].Caps, renamed)
+		f.Groups[i].GroupEfforts = renamedGroupEfforts(f.Groups[i].GroupEfforts, renamed)
 		f.Groups[i].EffortMaps = renamedEffortMaps(f.Groups[i].EffortMaps, func(m string) string {
 			if m == old {
 				return now

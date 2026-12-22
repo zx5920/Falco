@@ -18,9 +18,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -30,6 +30,8 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lastgood"
+	"github.com/yetone/magpie/internal/lazy"
+	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
@@ -235,6 +237,15 @@ type Provider struct {
 	// old Codex configuration that had no such choice. It is kept on this
 	// computer with SwitchOnly, and lets false stay off after a restart.
 	AutoSwitchSet bool `json:"autoSwitchSet,omitempty"`
+	// PiAutoSwitch, on Codex's subscription, has magpie rotate Pi's own
+	// ChatGPT login (~/.pi/agent/auth.json, pi_switch.go) to the next
+	// eligible account with room when the one Pi uses is spent (ErEbus on
+	// Discord). Off by default, kept on this computer.
+	PiAutoSwitch bool `json:"piAutoSwitch,omitempty"`
+	// PiPool optionally restricts PiAutoSwitch to these ChatGPT accounts
+	// (case-insensitive). Empty means every eligible enabled ChatGPT account
+	// not held by Codex is a candidate. Kept on this computer.
+	PiPool []string `json:"piPool,omitempty"`
 	// KeepSelf, on a Remote magpie that turned out to be this magpie
 	// (SelfAnswered), keeps it in routing anyway: left alone, such a
 	// provider is left out (SelfLeftOut). It is this computer's own, as
@@ -516,6 +527,14 @@ type Provider struct {
 	// provider of a key takes it (TakesStreamOff, AsksWhole). It is not
 	// detected yet (#8226).
 	StreamOff bool `json:"streamOff,omitempty"`
+
+	// StreamOnly, `stream=only`, declares that the provider only accepts
+	// streaming requests (#10980, okerivy): non-streaming requests are sent
+	// streamed and gathered back into a complete JSON response for the
+	// client, while streaming requests pass straight through. Mutually
+	// exclusive with StreamOff; only a provider of a key takes it
+	// (TakesStreamOff, AsksStreamOnly).
+	StreamOnly bool `json:"streamOnly,omitempty"`
 
 	// Patience is how many seconds more a request to this provider alone,
 	// not through a group, may be kept once it has failed in a way that
@@ -816,6 +835,12 @@ type Provider struct {
 	// keyPeak is the peak hours read with the key's rate (#7286), set by
 	// atKeyRate alone when it prices at that rate
 	keyPeak *keyRatePeak
+	// relayPriced says the key is priced at its new-api relay's own prices
+	// read from the relay, times relayRate (its group's ratio × the top-up
+	// rate × the key's factor), for a model the relay prices by the token
+	// (relay_price_read.go); set by atKeyRate alone
+	relayPriced bool
+	relayRate   float64
 	// modelAPIs holds unsaved per-model API overrides for one in-memory
 	// operation (such as testing a model in the editor before Save); set by
 	// WithModelAPIs alone. An empty protocol clears a saved override to Auto.
@@ -1304,7 +1329,7 @@ func sharedAll() []Provider {
 	// each account, settings.json was parsed for every account of every
 	// model's price (agent.magpieModels, the GUI's drift every 15s and dsh's
 	// round every 30s), most of an idle magpie's CPU (xsw on Discord)
-	off := sync.OnceValue(func() bool { return settings.AccountDiscoveryOffIn(heldSettings()) })
+	off := lazy.Value(func() bool { return settings.AccountDiscoveryOffIn(heldSettings()) })
 	for i, p := range held {
 		if p.Account != nil && off() && !p.publicAccount() {
 			out := held[:i:i] // the first append copies
@@ -1541,6 +1566,8 @@ func accountSettings(a, pk Provider) Provider {
 	a.Models, a.Unlisted, a.Off, a.Fallback, a.Routing, a.Affinity, a.KeepLogin, a.KeepLoginAs, a.Contexts, a.Family = pk.Models, pk.Unlisted, pk.Off, pk.Fallback, pk.Routing, pk.Affinity, pk.KeepLogin, pk.KeepLoginAs, pk.Contexts, pk.Family
 	a.OffUntil = pk.OffUntil // a timed stop (provider_off_until.go)
 	a.SwitchOnly, a.RestartApp, a.AutoSwitch, a.AutoSwitchSet = pk.SwitchOnly, pk.RestartApp, pk.AutoSwitch, pk.AutoSwitchSet
+	a.PiAutoSwitch, a.PiPool = pk.PiAutoSwitch, slices.Clone(pk.PiPool)
+
 	a.Isolated = pk.Isolated
 	a.Sink, a.NoModels, a.BestInFamily, a.FreeOnly = pk.Sink, pk.NoModels, pk.BestInFamily, pk.FreeOnly
 	a.NativeCompaction = pk.NativeCompaction
@@ -3040,14 +3067,29 @@ var speaksLooked atomic.Int64
 
 // Speaks lists the protocols the vendor serves natively, preferred first.
 func (p Provider) Speaks() []Protocol {
-	return p.speaksTo(nil)
+	// into a buffer as long as the most a provider speaks, then copied
+	// once: appended one at a time onto nothing, three protocols were
+	// three allocations (room for 1, 2, then 4), on every look of every
+	// provider of the Providers page
+	var buf [6]Protocol
+	s := p.speaksTo(buf[:0])
+	if len(s) == 0 {
+		return nil
+	}
+	return slices.Clone(s)
 }
 
 // speaksTo is Speaks appended to dst, for a caller that keeps none of it
 // past the call and passes a buffer of its own.
 func (p Provider) speaksTo(dst []Protocol) []Protocol {
 	speaksLooked.Add(1)
-	return slices.AppendSeq(dst, p.speaking)
+	// ranged over here, not handed to slices.AppendSeq: called through a
+	// func value there, speaking's yield went to the heap, and the
+	// caller's buffer with it
+	for pr := range p.speaking {
+		dst = append(dst, pr)
+	}
+	return dst
 }
 
 // speaking is Speaks one protocol at a time, for a look that wants only
@@ -3233,6 +3275,23 @@ func (p Provider) Native(model string) Protocol {
 func (p Provider) Host() string {
 	if p.Account != nil && p.Account.moved {
 		return p.Account.wasHost // not plugin://<id>
+	}
+	// a provider added by its address: the first of its saved URLs is
+	// the host, as speaking would find it, without each protocol's base
+	// built to get there. What Base cuts off a URL (a trailing slash,
+	// /chat/completions, /v1/messages) is after the host, and Base is ""
+	// only for a URL that is "". The Providers page asks this several
+	// times for each model (IsBedrock, IsOpenCode), and the walk was 6%
+	// of a poll.
+	if p.Account == nil && !p.IsVertex() {
+		switch {
+		case p.Chat != "":
+			return HostOf(p.Chat)
+		case p.Responses != "" && !p.mistralResponsesHeld():
+			return HostOf(p.Responses)
+		case p.Anthropic != "":
+			return HostOf(p.Anthropic)
+		}
 	}
 	for pr := range p.speaking {
 		if h, ok := p.baseHost(pr); ok {
@@ -3463,6 +3522,20 @@ func urlOrigin(u string) string {
 	}
 	return scheme + "://" + host
 }
+
+// MaskError hides the key a vendor repeated in its explanation of a failure.
+func (p Provider) MaskError(msg string) string {
+	if p.Key == "" || !strings.Contains(msg, p.Key) {
+		return msg
+	}
+	// A short key like "k" can also be part of a word like "unknown".
+	if len(p.Key) <= 8 && shortKeyWord.MatchString(p.Key) {
+		return regexp.MustCompile(`\b`+p.Key+`\b`).ReplaceAllString(msg, Mask(p.Key))
+	}
+	return strings.ReplaceAll(msg, p.Key, Mask(p.Key))
+}
+
+var shortKeyWord = lazyre.New(`^\w+$`)
 
 // Mask hides all but the ends of a secret.
 func Mask(s string) string {
