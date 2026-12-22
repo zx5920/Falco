@@ -1,11 +1,11 @@
 diff --git a/internal/gui/api.go b/internal/gui/api.go
-index 6c2e14963..6ea3ac902 100644
+index ad52e2d3f..366dda7b2 100644
 --- a/internal/gui/api.go
 +++ b/internal/gui/api.go
-@@ -1213,6 +1213,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
+@@ -1566,6 +1566,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
  	pluginPageRoutes(mux, isWeb(w))
  	feedbackRoutes(mux)
- 	appearanceRoutes(mux)
+ 	appearanceRoutes(mux, w)
 +	licenseRoutes(mux)
  	// the app's page closed or hidden: what its pages keep goes soon
  	// (awayPage); a write of nothing, so held's Changed passes it by
