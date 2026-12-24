@@ -1,8 +1,8 @@
 diff --git a/internal/gui/assets/app.js b/internal/gui/assets/app.js
-index 41b891d29..c64347969 100644
+index 2cd696432..467f04d25 100644
 --- a/internal/gui/assets/app.js
 +++ b/internal/gui/assets/app.js
-@@ -4733,7 +4733,7 @@ function updateStuck(u) {
+@@ -4827,7 +4827,7 @@ function updateStuck(u) {
  // ---------- what's new ----------
  // After an update the window (or kestrel web) shows each release's changes
  // since the one last run, once; Settings' version row opens it again.
@@ -11,7 +11,7 @@ index 41b891d29..c64347969 100644
  let whatsNewAsked = false;
  // cliBehindOnce: the terminal's kestrel is a copy, not the installer's
  // link, so it can't follow updates (#531); advice once per load, window only
-@@ -8777,7 +8777,7 @@ function iconPicker(ed) {
+@@ -8828,7 +8828,7 @@ function iconPicker(ed) {
        box.append(reset);
      }
      if (asking) {
@@ -20,7 +20,7 @@ index 41b891d29..c64347969 100644
        u.className = "icon-url";
        u.setAttribute("aria-label", t("Image or website URL"));
        u.onkeydown = (e) => {
-@@ -19927,7 +19927,7 @@ function searchSettings(q) {
+@@ -19798,7 +19798,7 @@ function searchSettings(q) {
  }
  
  // Settings' Download source (#893): a GitHub mirror before github.com, as
@@ -29,7 +29,7 @@ index 41b891d29..c64347969 100644
  let mirrorEditing = false, mirrorDraft = "", mirrorErr = "";
  // modDraw runs f, which draws with what load's module sets as window[name]:
  // at once when the module is loaded, else once it is. Drawn a moment later
-@@ -20179,34 +20179,9 @@ function renderSettings() {
+@@ -20088,34 +20088,9 @@ function renderSettings() {
      const who = self.pubWho?.(s) || t("Public address");
      row(who, t("KESTREL_PUBLIC_URL: where other computers reach the gateway, with a gateway key"), s.publicURL, copyBtn(s.publicURL, who)).id = "publicURLRow";
    }
@@ -67,16 +67,7 @@ index 41b891d29..c64347969 100644
    // kestrel uninstall, from the app (Jevik_AI on X deleted kestrel's folders
    // by hand and Codex kept pointing at a gateway that was gone). Never in a
    // browser: kestrel web would be taken off the computer serving the page.
-@@ -21373,7 +21348,7 @@ function renderRedact(s, keep) {
-     }, settingsErr))).id = "agentTelemetryAllRow";
-   rowIn(share, t("Count me as a user"), t("Once a day, a random id for this computer with kestrel's version and system"),
-     onOff(!s.noStats, (on) => savePrefs({ ...keep, noStats: !on })));
--  if (!s.noStats) rowIn(share, t("Share the agents, providers, models and plugins I use"), t("With it, by kestrel's own ids: which and how many (your own provider is “custom”), and Plugins page and partner counts. To usemagpie.ai: which of Discover's plugins and market MCP servers are here, and shared groups, rules and instructions you imported. No names, addresses, accounts, keys or usage"),
-+  if (!s.noStats) rowIn(share, t("Share the agents, providers, models and plugins I use"), t("With it, by kestrel's own ids: which and how many (your own provider is “custom”), and Plugins page and partner counts. To the plugin catalog's count service: which of Discover's plugins and market MCP servers are here, and shared groups, rules and instructions you imported. No names, addresses, accounts, keys or usage"),
-     onOff(!s.noUsageStats, (on) => savePrefs({ ...keep, noUsageStats: !on })));
-   if (!featureHides($('#nav button[data-view="masking"]'))) {
-     const open = el("button", "", t("Open"));
-@@ -23813,3 +23788,26 @@ if (mode === "window" && params.get("import")) {
+@@ -23639,3 +23614,26 @@ if (mode === "window" && params.get("import")) {
  const askAt = mode === "window" && { quit: askQuit, update: askUpdate }[params.get("ask")];
  if (askAt) { params.delete("ask"); history.replaceState(null, "", "?" + params); askAt(); }
  if (mode === "window" && params.get("view") === "providers" && params.get("edit")) editing = params.get("edit");
