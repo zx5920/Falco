@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/capre"
@@ -381,7 +382,14 @@ type Settings struct {
 	// default downloaded AstrLink Guard: a user who had a model on disk
 	// with RedactModel off before then had turned it off, and this one
 	// hasn't.
-	Redact           bool               `json:"redact,omitempty"`
+	Redact bool `json:"redact,omitempty"`
+	// MaskingOff is masking's one switch turned off (Settings › Privacy &
+	// Security's Masking, Insights › Masking's Turn off; hgk0x on X):
+	// nothing is masked, the user's own words neither, while every
+	// choice under it (Redact, RedactPersonal, RedactWords and the rest)
+	// is kept as it was and applies again once it is on. Off, the
+	// default, changes nothing (masking.Live).
+	MaskingOff       bool               `json:"maskingOff,omitempty"`
 	RedactModelScore map[string]float64 `json:"redactModelScore,omitempty"`
 	RedactShape      bool               `json:"redactShape,omitempty"`
 	RedactModel      bool               `json:"redactModel,omitempty"`
@@ -423,6 +431,12 @@ type Settings struct {
 	// such an image goes as written and the request's record says so.
 	RedactImagesOff    bool `json:"redactImagesOff,omitempty"`
 	RedactImagesStrict bool `json:"redactImagesStrict,omitempty"`
+	// RedactNewGroups makes a routing group start as Always masked
+	// (provider.RedactOn) instead of following its providers (bxgz233 on
+	// X, who makes groups often). It is read as a group is made
+	// (provider.SaveGroup) and only by one that says nothing of masking:
+	// the groups there are stay as they are, on or off.
+	RedactNewGroups bool `json:"redactNewGroups,omitempty"`
 	// ImageReaderSystem reads images with this system's own reader
 	// (Vision, Windows OCR, Tesseract; none in Docker) while a local one
 	// (PP-OCR, pii.DownloadOCR) is on disk: Settings › Privacy & Security's "Read
@@ -690,6 +704,12 @@ type Settings struct {
 	// account goes on on its credits (jojonas_xyz on X). Not one of
 	// CodexNoCredits nor CodexCreditsLast.
 	CodexCreditsFirst []string `json:"codexCreditsFirst,omitempty"`
+	// PluginSpendsWallet are the plugin accounts ("<provider>:<account>",
+	// lower-case) let spend their vendor's wallet balance once a plan
+	// window is used up (Open Design's): any other is held there, so
+	// magpie never spends a wallet the user didn't say it may (see
+	// provider.SpendsWallet).
+	PluginSpendsWallet []string `json:"pluginSpendsWallet,omitempty"`
 	// WorkBuddyCheckin presses WorkBuddy's daily check-in (签到) for each
 	// signed-in WorkBuddy (China) account once a Beijing day, claiming the
 	// credits it gives while its event runs.
@@ -988,6 +1008,12 @@ type Settings struct {
 	// the listings are translated with by default (gui.draftModel). A
 	// pick magpie can't find any more is kept, and said.
 	GroupDraft string `json:"groupDraft,omitempty"`
+	// GroupDraftEffort is how hard the model that drafts a routing group
+	// thinks as it drafts (chen on Discord: Smart create took a model and
+	// no level): a level of catalog.EffortRank, fitted to the model's own
+	// levels when it is asked, or empty for magpie's choice, thinking off,
+	// or the least the model has where it can't go without (completeAs).
+	GroupDraftEffort string `json:"groupDraftEffort,omitempty"`
 	// ImageGen is the model magpie's generate_image tool draws with (the
 	// gateway's /v1/images/generations when a request names no model): a
 	// model's id, "off", or empty for one magpie picks (gateway.drawer).
@@ -1880,6 +1906,13 @@ type Settings struct {
 	// agent sends it (liucl on X). Absent is the agent's prompt as sent
 	// (provider.ModelSystemPrompt).
 	ModelSystemPrompts map[string]string `json:"modelSystemPrompts,omitempty"`
+	// ModelNotes are the one-line notes the user gave one model, by
+	// "<provider id>/<model id>": shown only, as the description Claude
+	// Desktop's model menu reads under the model's name in the gateway's
+	// /v1/models, before what magpie says of it there. Never sent to a
+	// vendor or put in a prompt (lixiaoshuang15 on X). Absent is magpie's
+	// description alone (provider.ModelNote).
+	ModelNotes map[string]string `json:"modelNotes,omitempty"`
 	// ModelTiers is the speed the user gave one model, by "<provider
 	// id>/<model id>": "priority" (Codex's Fast) or "ultrafast", sent on
 	// every request for the model of an agent with no fast pick of its own
@@ -1943,6 +1976,76 @@ type Settings struct {
 	// while working elsewhere). This computer's own, as the window's size
 	// and place are.
 	OnTop bool `json:"onTop,omitempty"`
+	// Skydive lets a client open ChatGPT's desktop sessions through the
+	// gateway (POST /realtime/sd): the model sees a computer's screen and
+	// uses its mouse and keyboard, on the user's ChatGPT account. Off
+	// until the user turns it on, and this computer's own.
+	Skydive bool `json:"skydive,omitempty"`
+	// SkydivePrefs is how magpie's own Skydive window works, set from its
+	// page; this computer's own, as its displays and folders are.
+	SkydivePrefs SkydivePrefs `json:"skydivePrefs,omitzero"`
+}
+
+// SkydivePrefs are the choices of magpie's own Skydive window. The zero
+// value is how it comes.
+type SkydivePrefs struct {
+	// By is the model that works the screen, as the gateway names it
+	// (provider/model, or a routing group): one that is shown still
+	// pictures, a step at a time. "" is ChatGPT's own desktop model.
+	By string `json:"by,omitempty"`
+	// Model is "" for ChatGPT's default model, "fastest" for the one it
+	// gives its largest plan.
+	Model string `json:"model,omitempty"`
+	// Account is the ChatGPT account its sessions are opened on, by its
+	// login's id (provider.LoginID); "" leaves it to magpie. One signed
+	// out since stays chosen: its sessions are refused, not opened on
+	// another's allowance.
+	Account string `json:"account,omitempty"`
+	// Speed is how the pointer and keys go: "" (balanced), "deliberate"
+	// or "fast".
+	Speed string `json:"speed,omitempty"`
+	// Display is the only display shown to the model, 0 for all of them. One
+	// that is no longer connected counts as the main one.
+	Display uint32 `json:"display,omitempty"`
+	// Instructions are the user's own, given to the model as a session
+	// starts.
+	Instructions string `json:"instructions,omitempty"`
+	// Folder is where the model is told to save files; "" says nothing.
+	Folder string `json:"folder,omitempty"`
+	// SeeComposer leaves magpie's Skydive window in the picture the model
+	// is sent; it is cut out otherwise.
+	SeeComposer bool `json:"seeComposer,omitempty"`
+	// Shortcut shows the window from any app: "" for the usual one,
+	// SkydiveNoShortcut for none.
+	Shortcut string `json:"shortcut,omitempty"`
+	// NoMemory has every session begin knowing nothing of the ones before,
+	// and leave nothing (internal/skydive/memory).
+	NoMemory bool `json:"noMemory,omitempty"`
+}
+
+// SkydiveNoShortcut is SkydivePrefs.Shortcut turned off.
+const SkydiveNoShortcut = "none"
+
+// SkydiveInstructionsMost is how many bytes SkydivePrefs.Instructions
+// keeps: what a session's context takes, less what else is in it.
+const SkydiveInstructionsMost = 16 << 10
+
+// Check says what is wrong with p, for a page to show; nil when it can be
+// saved. The shortcut is the app's to judge.
+func (p SkydivePrefs) Check() error {
+	switch {
+	case len(p.By) > 300 || p.By != strings.TrimSpace(p.By) || strings.ContainsFunc(p.By, unicode.IsControl):
+		return fmt.Errorf("%.40q isn't a model", p.By)
+	case p.Model != "" && p.Model != "fastest":
+		return fmt.Errorf("%q isn't a Skydive model", p.Model)
+	case p.Speed != "" && p.Speed != "deliberate" && p.Speed != "fast":
+		return fmt.Errorf("%q isn't a Skydive speed", p.Speed)
+	case len(p.Account) > 200 || strings.ContainsFunc(p.Account, func(r rune) bool { return r <= ' ' || r > '~' }):
+		return fmt.Errorf("%.40q isn't an account's id", p.Account)
+	case len(p.Instructions) > SkydiveInstructionsMost:
+		return errors.New("These instructions are too long")
+	}
+	return nil
 }
 
 // ModelPrice is the price of one model as the user states it. Each part is a
@@ -2656,6 +2759,7 @@ func (s Settings) Compact() int {
 // (ClientLooks), whether the local masking model is on
 // (it is downloaded on this computer alone), how many Claude Code processes may run (its memory),
 // whether magpie downloads Claude Code here,
+// whether Skydive may be used here,
 // whether every agent's telemetry is off (in this computer's files),
 // what the menu bar or tray shows beside magpie's icon (yoooo on
 // Discord: usage turned off on a Mac came back from a Windows box that
@@ -2680,6 +2784,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.UpdateHook, s.UpdateHookToken = cur.UpdateHook, cur.UpdateHookToken // this container's
 	s.WindowMaximised, s.KeepAwake, s.KeepAwakeDisplay = cur.WindowMaximised, cur.KeepAwake, cur.KeepAwakeDisplay
 	s.WindowAt, s.OnTop = cur.WindowAt, cur.OnTop
+	s.Skydive, s.SkydivePrefs = cur.Skydive, cur.SkydivePrefs // the use of this computer, asked for here alone
 	s.TrayUsages, s.TrayUsage, s.TrayUsageEvery, s.TrayNoLogos, s.TrayNoBird, s.TrayPace, s.TrayNoCost = cur.TrayUsages, cur.TrayUsage, cur.TrayUsageEvery, cur.TrayNoLogos, cur.TrayNoBird, cur.TrayPace, cur.TrayNoCost
 	s.TrayWindows, s.TrayNoNumber, s.TrayCurrency, s.TrayAnthropicMark = cur.TrayWindows, cur.TrayNoNumber, cur.TrayCurrency, cur.TrayAnthropicMark
 	s.TrayNoActivity = cur.TrayNoActivity
@@ -3390,6 +3495,33 @@ func SetOnTop(on bool) error {
 	return save(s, false)
 }
 
+// SetSkydive sets Skydive alone, from what the file holds now; a file that
+// can't be read is left as it is.
+func SetSkydive(on bool) error {
+	defer lockFile()()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	s.Skydive = on
+	return save(s, false)
+}
+
+// SetSkydivePrefs sets SkydivePrefs alone, from what the file holds now; a
+// file that can't be read is left as it is.
+func SetSkydivePrefs(p SkydivePrefs) error {
+	if err := p.Check(); err != nil {
+		return err
+	}
+	defer lockFile()()
+	s, err := loadChecked()
+	if err != nil {
+		return err
+	}
+	s.SkydivePrefs = p
+	return save(s, false)
+}
+
 // RouterNoteMost is how many characters RouterNote keeps: a few words,
 // said before every tool's description.
 const RouterNoteMost = 80
@@ -3912,7 +4044,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	s.CodexImages = strings.TrimSpace(s.CodexImages)
 	if s.CodexImages != "" && s.CodexImages != CodexImagesSession && !strings.Contains(s.CodexImages, "/") {
-		return fmt.Errorf("the model for Codex's image generation must be an image model's id such as openai/gpt-image-2, or session, not %q", s.CodexImages)
+		return fmt.Errorf("the model for Codex's image generation must be an image model's id such as openai/gpt-image-2.6-sunburst, or session, not %q", s.CodexImages)
 	}
 	s.CodexSubagentModel = strings.TrimSpace(s.CodexSubagentModel)
 	if s.CodexSubagentModel != "" && s.CodexSubagentModel != CodexSubagentLead && !strings.Contains(s.CodexSubagentModel, "/") {
@@ -3979,7 +4111,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 		}
 	}
 	s.Fallback = fallback
-	for _, e := range []*string{&s.VisionEffort, &s.SearcherEffort} {
+	for _, e := range []*string{&s.VisionEffort, &s.SearcherEffort, &s.GroupDraftEffort} {
 		if *e = strings.ToLower(strings.TrimSpace(*e)); *e != "" && !slices.Contains(catalog.EffortRank, *e) {
 			return fmt.Errorf("a model's reasoning must be one of %s, or empty for the default, not %q", strings.Join(catalog.EffortRank, ", "), *e)
 		}
@@ -3992,12 +4124,12 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	s.ImageGen = strings.TrimSpace(s.ImageGen)
 	if s.ImageGen != "" && s.ImageGen != "off" && !strings.Contains(s.ImageGen, "/") {
-		return fmt.Errorf("the image generation model must be a model's id such as openai/gpt-image-2, or off, not %q", s.ImageGen)
+		return fmt.Errorf("the image generation model must be a model's id such as openai/gpt-image-2.6-sunburst, or off, not %q", s.ImageGen)
 	}
 	for _, f := range []struct {
 		v    *string
 		what string
-	}{{&s.SpeechToText, "speech-to-text model must be a model's id such as openai/whisper-1"}, {&s.TextToSpeech, "text-to-speech model must be a model's id such as openai/gpt-4o-mini-tts"}} {
+	}{{&s.SpeechToText, "speech-to-text model must be a model's id such as openai/gpt-transcribe"}, {&s.TextToSpeech, "text-to-speech model must be a model's id such as google/gemini-3.8-flash-tts"}} {
 		if *f.v = strings.TrimSpace(*f.v); *f.v != "" && *f.v != "off" && !strings.Contains(*f.v, "/") {
 			return fmt.Errorf("the %s, or off, not %q", f.what, *f.v)
 		}
@@ -4058,6 +4190,10 @@ func saveOwn(s Settings, recording, reads bool) error {
 		s.CodexCreditsFirst[i] = strings.ToLower(u)
 	}
 	s.CodexCreditsFirst = ids(s.CodexCreditsFirst)
+	for i, u := range s.PluginSpendsWallet {
+		s.PluginSpendsWallet[i] = strings.ToLower(u)
+	}
+	s.PluginSpendsWallet = ids(s.PluginSpendsWallet)
 	s.TrayUsage = ""
 	if len(s.TrayUsages) > 0 {
 		s.TrayUsage = s.TrayUsages[0]
