@@ -1,8 +1,8 @@
 diff --git a/internal/gui/assets/i18n.js b/internal/gui/assets/i18n.js
-index 4f4a1a4ad..1e8312ef7 100644
+index 65511be70..c082f98e5 100644
 --- a/internal/gui/assets/i18n.js
 +++ b/internal/gui/assets/i18n.js
-@@ -24300,10 +24300,21 @@ function dateFmt(opts) {
+@@ -37113,9 +37113,21 @@ function dateFmt(opts) {
    return f;
  }
  
@@ -20,28 +20,27 @@ index 4f4a1a4ad..1e8312ef7 100644
  function t(s, vars) {
    let out = I18N[locale]?.[s] ?? s;
    if (vars) for (const k in vars) out = out.split("{" + k + "}").join(vars[k]);
--  return out;
-+  return brandText(out);
- }
- 
- // winWord is a window's name in the reader's language. A word with a
-@@ -24320,8 +24331,8 @@ function winWord(s) { return I18N[locale]?.["window: " + s] ?? t(s); }
- // advice) reads as given.
++  out = brandText(out);
+   tSaid = out;
+   tAsked = s;
+   if (!vars) tLate[tLate.n = tLate.n + 1 & 15] = out;
+@@ -37192,8 +37204,8 @@ function noticeTime(s) {
  let noticeRes;
  function tNotice(s) {
--  if (!s || !I18N[locale]) return s;
--  if (I18N[locale][s]) return I18N[locale][s];
-+  if (!s || !I18N[locale]) return brandText(s);
-+  if (I18N[locale][s]) return brandText(I18N[locale][s]);
+   // English is as kestrel wrote it, but for a time in it
+-  if (!s || !I18N[locale] && !/\b\d\d:\d\d\b/.test(s)) return s;
+-  if (I18N[locale]?.[s]) return I18N[locale][s];
++  if (!s || !I18N[locale] && !/\b\d\d:\d\d\b/.test(s)) return brandText(s);
++  if (I18N[locale]?.[s]) return brandText(I18N[locale][s]);
    noticeRes ??= NOTICES.map((en) => {
      const parts = en.split(/\{(\w+)\}/), names = [];
      let re = "";
-@@ -24341,7 +24352,7 @@ function tNotice(s) {
+@@ -37213,7 +37225,7 @@ function tNotice(s) {
        const m = n.re.exec(rest);
        if (m && (!hit || m[0].length > hit.m[0].length || (m[0].length === hit.m[0].length && n.fixed > hit.n.fixed))) hit = { n, m };
      }
 -    if (!hit) return s;
 +    if (!hit) return brandText(s);
      const vars = {};
-     hit.n.names.forEach((k, i) => (vars[k] ??= hit.m[i + 1]));
+     hit.n.names.forEach((k, i) => (vars[k] ??= k === "time" ? noticeTime(hit.m[i + 1]) : hit.m[i + 1]));
      out.push(t(hit.n.en, vars));
