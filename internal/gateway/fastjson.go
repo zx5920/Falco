@@ -149,9 +149,11 @@ var heldBodies struct {
 	// unq: a held body's long escaped strings as factStringView decoded
 	// them, by the body's first byte, then by where each string starts
 	unq map[*byte]map[*byte]heldString
-	// at: where a held body first holds a needle, or -1, by the body's
-	// first byte (heldIndex)
-	at map[*byte]map[string]int
+	// seen: what the searches of a held body found, by its first byte;
+	// every held body has one
+	seen map[*byte]*bodySeen
+	// ends: what ends each body's hold, by its first byte, for endHold
+	ends map[*byte]func()
 }
 
 // heldString is a string value of a held body, decoded: n is its length
@@ -167,6 +169,8 @@ type heldLong struct {
 	n       int
 	valid   bool
 	members []memberSpan
+	seen    *bodySeen // for holdBodyScoped's pre: what is known of it already
+	talkRead
 }
 
 // heldBodiesMost bounds heldBodies: a body past it is decoded with copies, as
@@ -196,7 +200,8 @@ func holdBody(ctx context.Context, body []byte) {
 // context.AfterFunc goroutine. When pre is non-nil, its validated top-level
 // member spans are recorded immediately so readers never re-validate or hash
 // a rewritten body. Returns nil when body is short, already held, or past
-// heldBodiesMost.
+// heldBodiesMost. The hold ends once: the function run again does nothing, and
+// kept past its first run it keeps none of body's memory.
 func holdBodyScoped(body []byte, pre *heldLong) func() {
 	if len(body) < validMemoMin {
 		return nil
@@ -214,34 +219,73 @@ func holdBodyScoped(body []byte, pre *heldLong) func() {
 	}
 	next := append(slices.Clip(cur), body)
 	heldBodies.list.Store(&next)
+	seen := &bodySeen{}
 	if pre != nil && pre.n == len(body) {
 		if heldBodies.long == nil {
 			heldBodies.long = map[*byte]heldLong{}
 		}
-		heldBodies.long[key] = *pre
+		heldBodies.long[key] = heldLong{n: pre.n, valid: pre.valid, members: pre.members, talkRead: pre.talkRead}
+		if pre.seen != nil {
+			seen = pre.seen
+		}
 	}
+	if heldBodies.seen == nil {
+		heldBodies.seen = map[*byte]*bodySeen{}
+	}
+	heldBodies.seen[key] = seen
 	heldBodies.Unlock()
 	var unchanged func()
 	if checkHeldBody != nil {
 		unchanged = checkHeldBody(body)
 	}
-	return func() {
-		if unchanged != nil {
-			unchanged()
+	end := func() {
+		// once: another body may be read into the same memory when this
+		// one is let go, and be held by the same first byte
+		heldBodies.Lock()
+		held, same := key, unchanged
+		key, unchanged = nil, nil
+		heldBodies.Unlock()
+		if held == nil {
+			return
+		}
+		if same != nil {
+			same()
 		}
 		heldBodies.Lock()
 		defer heldBodies.Unlock()
 		cur := *heldBodies.list.Load()
-		i := slices.IndexFunc(cur, func(b []byte) bool { return unsafe.SliceData(b) == key })
+		i := slices.IndexFunc(cur, func(b []byte) bool { return unsafe.SliceData(b) == held })
 		if i < 0 {
 			return
 		}
-		delete(heldBodies.facts, key)
-		delete(heldBodies.long, key)
-		delete(heldBodies.unq, key)
-		delete(heldBodies.at, key)
+		delete(heldBodies.facts, held)
+		delete(heldBodies.long, held)
+		delete(heldBodies.unq, held)
+		delete(heldBodies.seen, held)
+		delete(heldBodies.ends, held)
 		next := slices.Delete(slices.Clone(cur), i, i+1)
 		heldBodies.list.Store(&next)
+	}
+	heldBodies.Lock()
+	if heldBodies.ends == nil {
+		heldBodies.ends = map[*byte]func(){}
+	}
+	heldBodies.ends[key] = end
+	heldBodies.Unlock()
+	return end
+}
+
+// endHold ends the hold of body before whoever took it does: nothing reads
+// body from here on, or it is read as one no longer held is.
+func endHold(body []byte) {
+	if len(body) < validMemoMin {
+		return
+	}
+	heldBodies.Lock()
+	end := heldBodies.ends[unsafe.SliceData(body)]
+	heldBodies.Unlock()
+	if end != nil {
+		end()
 	}
 }
 
@@ -799,6 +843,10 @@ func eachElement(arr []byte, f func(el []byte) bool) {
 	if len(arr) == 0 || arr[0] != '[' {
 		return
 	}
+	if ends, ok := talkEndsOf(arr); ok {
+		ends.each(arr, 0, f)
+		return
+	}
 	i := skipJSONSpace(arr, 1)
 	if arr[i] == ']' {
 		return
@@ -1306,16 +1354,9 @@ func heldLongOf(data []byte) (heldLong, bool) {
 	if f := validScanned.Load(); f != nil {
 		(*f)(data)
 	}
-	if e.valid = jsonCheck(data); e.valid {
-		if raw := trimJSON(data); raw[0] == '{' {
-			if f := topSplit.Load(); f != nil {
-				(*f)(data)
-			}
-			e.members = []memberSpan{}
-			eachMemberAt(raw, func(k0, k1, v0, v1 int) bool {
-				e.members = append(e.members, memberSpan{k0, k1, v0, v1})
-				return true
-			})
+	if e.valid, e.members, e.talkRead = checkTop(data); e.members != nil {
+		if f := topSplit.Load(); f != nil {
+			(*f)(data)
 		}
 	}
 	heldBodies.Lock()

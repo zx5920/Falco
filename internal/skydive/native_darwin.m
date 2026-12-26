@@ -6,6 +6,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#import <NaturalLanguage/NaturalLanguage.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -17,6 +18,9 @@ extern void sdGoVideo(void *data, int len, int key, double at);
 extern int sdGoWatched(void);
 extern void sdGoFrame(void *px, int stride, int w, int h);
 extern void sdGoAudio(void *data, int len, double at);
+extern void sdGoLoud(double rms);
+extern void sdGoPlayed(double rms);
+extern void sdGoSpoken(int n);
 extern void sdGoUser(int kind, double x, double y, int code, uint64_t flags);
 extern void sdGoFailed(int what, char *why);
 extern void sdGoClear(void);
@@ -307,11 +311,31 @@ static CVPixelBufferRef beside(CVPixelBufferRef shown, sdShape s, CVPixelBufferR
 	return out;
 }
 
+// readBack is a locked picture in BGRA, pixel by pixel as it is there: the
+// system's own conversion smooths the colour over the thin lines, and on some
+// Macs (a virtual one) more than on others.
+static void readBack(CVPixelBufferRef px, int w, int h, uint8_t *to) {
+	for (int y = 0; y < h; y++) {
+		const uint8_t *l = part(px, 0, 0, y, w, 1).data;
+		if (isBGRA(px)) {
+			memcpy(to, l, 4 * w);
+			to += 4 * w;
+			continue;
+		}
+		const uint8_t *c = part(px, 1, 0, y, w, 2).data;
+		for (int x = 0; x < w; x++, to += 4) {
+			float v = 1.1644f * (l[x] - 16), cb = c[x & ~1] - 128, cr = c[x | 1] - 128; // BT.709
+			float bgr[] = {v + 2.1124f * cb, v - 0.2132f * cb - 0.5329f * cr, v + 1.7927f * cr};
+			for (int i = 0; i < 3; i++) to[i] = (uint8_t)MIN(MAX(bgr[i], 0), 255);
+			to[3] = 255;
+		}
+	}
+}
+
 int sdStripTried(sdShape s, int bgra, uint8_t *to) {
 	static const sdColour green = {{0, 255, 0, 255}, 173, {42, 26}}, blue = {{255, 0, 0, 255}, 32, {240, 118}};
 	OSType kind = bgra ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 	CVPixelBufferRef shown = canvas(s.w - s.side, s.h, kind), small[16] = {NULL}, out = NULL;
-	CGImageRef img = NULL;
 	if (shown && CVPixelBufferLockBaseAddress(shown, 0) == kCVReturnSuccess) {
 		fill(shown, green, 0, 0, s.w - s.side, s.h);
 		CVPixelBufferUnlockBaseAddress(shown, 0);
@@ -323,16 +347,14 @@ int sdStripTried(sdShape s, int bgra, uint8_t *to) {
 			}
 		out = beside(shown, s, small);
 	}
-	if (out) VTCreateCGImageFromCVPixelBuffer(out, NULL, &img);
-	if (img) {
-		CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
-		CGContextRef c = CGBitmapContextCreate(to, s.w, s.h, 8, 4 * s.w, rgb, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
-		if (c) CGContextDrawImage(c, CGRectMake(0, 0, s.w, s.h), img);
-		CGContextRelease(c);
-		CGColorSpaceRelease(rgb);
+	// what says how its colours are meant goes along
+	CFTypeRef m = out ? CVBufferCopyAttachment(out, kCVImageBufferYCbCrMatrixKey, NULL) : NULL;
+	int done = m && CFEqual(m, kCVImageBufferYCbCrMatrix_ITU_R_709_2) && CVPixelBufferLockBaseAddress(out, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess;
+	if (m) CFRelease(m);
+	if (done) {
+		readBack(out, s.w, s.h, to);
+		CVPixelBufferUnlockBaseAddress(out, kCVPixelBufferLock_ReadOnly);
 	}
-	int done = img != NULL;
-	CGImageRelease(img);
 	for (int i = 0; i < s.n; i++) CVPixelBufferRelease(small[i]);
 	CVPixelBufferRelease(shown);
 	CVPixelBufferRelease(out);
@@ -834,6 +856,9 @@ void sdCaptureHide(const uint32_t *hide, int hidden) {
 		return r;
 	}];
 	if (e || !out.frameLength) return;
+	float rms = 0;
+	vDSP_rmsqv(out.floatChannelData[0], 1, &rms, out.frameLength);
+	sdGoLoud(rms);
 	double head = at - fifo.length / 4 / 48000.0; // when the oldest sample held was heard
 	[fifo appendBytes:out.floatChannelData[0] length:out.frameLength * 4];
 	const NSUInteger packet = 960 * 4;
@@ -885,6 +910,162 @@ void sdMicStop(void) {
 	[m stop];
 }
 
+#pragma mark reading aloud
+
+// voiceFor is the best voice there is for what text is written in.
+static AVSpeechSynthesisVoice *voiceFor(NSString *text) {
+	NSArray<NSString *> *own = NSLocale.preferredLanguages;
+	NLLanguageRecognizer *r = [NLLanguageRecognizer new];
+	NSMutableDictionary<NLLanguage, NSNumber *> *likely = [NSMutableDictionary dictionary];
+	for (NSString *l in own) { // a few words are as likely one as another
+		NSString *code = [l hasPrefix:@"zh-Hant"] || [l hasPrefix:@"zh-TW"] || [l hasPrefix:@"zh-HK"] ? @"zh-Hant"
+			: [l hasPrefix:@"zh"] ? @"zh-Hans" : [l componentsSeparatedByString:@"-"].firstObject;
+		likely[code] = @1;
+	}
+	r.languageHints = likely;
+	[r processString:text];
+	NSString *lang = r.dominantLanguage;
+	if (!lang || [lang isEqualToString:NLLanguageUndetermined]) lang = own.firstObject ?: @"en-US";
+	if ([lang isEqualToString:@"zh-Hans"]) lang = @"zh-CN";
+	if ([lang isEqualToString:@"zh-Hant"]) lang = @"zh-TW";
+	NSString *base = [lang componentsSeparatedByString:@"-"].firstObject;
+	for (NSString *l in own) // en-GB for one who has that
+		if (![base isEqualToString:@"zh"] && [[l componentsSeparatedByString:@"-"].firstObject isEqualToString:base]) {
+			lang = l;
+			break;
+		}
+	AVSpeechSynthesisVoice *best = [AVSpeechSynthesisVoice voiceWithLanguage:lang] ?: [AVSpeechSynthesisVoice voiceWithLanguage:base];
+	for (AVSpeechSynthesisVoice *v in AVSpeechSynthesisVoice.speechVoices)
+		if (best && [v.language isEqualToString:best.language] && v.quality > best.quality) best = v;
+	return best;
+}
+
+// SDReader plays what the synthesizer makes itself, to know how loud it is.
+@interface SDReader : NSObject {
+@public
+	int n;
+	AVSpeechSynthesizer *synth;
+	AVAudioEngine *engine;
+	AVAudioPlayerNode *player;
+	AVAudioFormat *format;
+	dispatch_queue_t q; // all below, and the engine
+	int waiting;        // pieces not played yet
+	BOOL made, over;    // there are no more; it was told, or stopped
+	id changed;
+}
+@end
+
+@implementation SDReader
+- (void)end { // on q
+	if (over) return;
+	over = YES;
+	sdGoSpoken(n);
+	[self quiet];
+}
+
+- (void)quiet {
+	if (changed) [NSNotificationCenter.defaultCenter removeObserver:changed];
+	changed = nil;
+	if (!engine) return;
+	[engine.mainMixerNode removeTapOnBus:0];
+	[player stop];
+	[engine stop];
+	engine = nil;
+}
+
+- (BOOL)open:(AVAudioFormat *)f { // on q
+	format = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:f.sampleRate channels:1 interleaved:NO];
+	AVAudioEngine *e = [AVAudioEngine new];
+	player = [AVAudioPlayerNode new];
+	[e attachNode:player];
+	[e connect:player to:e.mainMixerNode format:format];
+	__weak SDReader *me = self;
+	[e.mainMixerNode installTapOnBus:0 bufferSize:2048 format:nil block:^(AVAudioPCMBuffer *b, AVAudioTime *t) {
+		if (!b.floatChannelData || !b.frameLength) return;
+		float rms = 0;
+		vDSP_rmsqv(b.floatChannelData[0], 1, &rms, b.frameLength);
+		SDReader *r = me;
+		if (r) dispatch_async(r->q, ^{ if (!r->over) sdGoPlayed(rms); });
+	}];
+	engine = e;
+	NSError *why = nil;
+	if (![e startAndReturnError:&why]) return NO;
+	changed = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:e queue:nil usingBlock:^(NSNotification *x) {
+		SDReader *r = me;
+		if (r) dispatch_async(r->q, ^{ [r end]; }); // the speakers are others
+	}];
+	[player play];
+	return YES;
+}
+
+- (void)take:(AVAudioPCMBuffer *)b { // on q
+	if (over) return;
+	if (!b.frameLength) {
+		made = YES;
+		if (!waiting) [self end];
+		return;
+	}
+	if (!engine && ![self open:b.format]) return [self end];
+	AVAudioPCMBuffer *out = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:b.frameLength];
+	out.frameLength = b.frameLength;
+	float *to = out.floatChannelData[0];
+	AVAudioFrameCount len = b.frameLength;
+	NSUInteger step = b.stride;
+	if (b.floatChannelData)
+		for (AVAudioFrameCount i = 0; i < len; i++) to[i] = b.floatChannelData[0][i * step];
+	else if (b.int16ChannelData)
+		for (AVAudioFrameCount i = 0; i < len; i++) to[i] = b.int16ChannelData[0][i * step] / 32768.f;
+	else if (b.int32ChannelData)
+		for (AVAudioFrameCount i = 0; i < len; i++) to[i] = b.int32ChannelData[0][i * step] / 2147483648.f;
+	else return;
+	waiting++;
+	__weak SDReader *me = self;
+	[player scheduleBuffer:out atTime:nil options:0 completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack completionHandler:^(AVAudioPlayerNodeCompletionCallbackType t) {
+		SDReader *r = me;
+		if (r) dispatch_async(r->q, ^{
+			if (--r->waiting == 0 && r->made) [r end];
+		});
+	}];
+}
+@end
+
+static SDReader *reader;
+
+char *sdSpeak(int n, const char *text) {
+	sdHush();
+	@autoreleasepool {
+		NSString *s = [NSString stringWithUTF8String:text];
+		AVSpeechSynthesisVoice *v = voiceFor(s ?: @"");
+		if (!s || !v) return say(@"no voice for it");
+		SDReader *r = [SDReader new];
+		r->n = n;
+		r->q = dispatch_queue_create("skydive.reader", DISPATCH_QUEUE_SERIAL);
+		reader = r;
+		AVSpeechUtterance *u = [AVSpeechUtterance speechUtteranceWithString:s];
+		u.voice = v;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			r->synth = [AVSpeechSynthesizer new];
+			__weak SDReader *me = r;
+			[r->synth writeUtterance:u toBufferCallback:^(AVAudioBuffer *b) {
+				SDReader *r = me;
+				if (r && [b isKindOfClass:AVAudioPCMBuffer.class]) dispatch_async(r->q, ^{ [r take:(AVAudioPCMBuffer *)b]; });
+			}];
+		});
+	}
+	return NULL;
+}
+
+void sdHush(void) {
+	SDReader *r = reader;
+	reader = nil;
+	if (!r) return;
+	dispatch_sync(r->q, ^{
+		r->over = YES;
+		[r quiet];
+	});
+	dispatch_async(dispatch_get_main_queue(), ^{ [r->synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate]; });
+}
+
 #pragma mark the user's own input
 
 static CFMachPortRef tap;
@@ -911,11 +1092,14 @@ static CGEventRef tapped(CGEventTapProxy p, CGEventType type, CGEventRef e, void
 		if (now - since > 150 * NSEC_PER_MSEC) { since = now; moved = 0; }
 		moved += fabs(CGEventGetDoubleValueField(e, kCGMouseEventDeltaX)) + fabs(CGEventGetDoubleValueField(e, kCGMouseEventDeltaY));
 		if (moved < 4) return e;
-		sdGoUser(0, at.x, at.y, 0, flags);
+		sdGoUser(type == kCGEventMouseMoved ? 0 : 2, at.x, at.y, 0, flags);
 		break;
 	}
 	case kCGEventScrollWheel: sdGoUser(1, at.x, at.y, 0, flags); break;
 	case kCGEventKeyDown: sdGoUser(3, at.x, at.y, (int)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode), flags); break;
+	case kCGEventLeftMouseUp:
+	case kCGEventRightMouseUp:
+	case kCGEventOtherMouseUp: sdGoUser(4, at.x, at.y, 0, flags); break;
 	default: sdGoUser(2, at.x, at.y, 0, flags);
 	}
 	return e;
@@ -968,7 +1152,8 @@ char *sdTapStart(void) {
 	if (tap) return NULL;
 	CGEventMask mask = CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
 		CGEventMaskBit(kCGEventOtherMouseDragged) | CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventKeyDown) |
-		CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown);
+		CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown) |
+		CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventRightMouseUp) | CGEventMaskBit(kCGEventOtherMouseUp);
 	CFMachPortRef t = CGEventTapCreate(kCGSessionEventTap, kCGTailAppendEventTap, kCGEventTapOptionListenOnly, mask, tapped, NULL);
 	if (!t) return say(@"no leave to see the keyboard and mouse (Accessibility)");
 	tap = t;
@@ -1023,6 +1208,16 @@ int sdOverWindow(double x, double y, const uint32_t *ids, int n) {
 		}
 	}
 	return over;
+}
+
+// The window a click at x, y goes to, any app's, or 0. One that lets the
+// mouse through is passed over, and so is what is transparent of one.
+uint32_t sdWindowAt(double x, double y) {
+	@autoreleasepool {
+		CGFloat h = CGDisplayBounds(CGMainDisplayID()).size.height;
+		NSInteger n = [NSWindow windowNumberAtPoint:NSMakePoint(x, h - y) belowWindowWithWindowNumber:0];
+		return n > 0 ? (uint32_t)n : 0;
+	}
 }
 
 #pragma mark pointer and keyboard
@@ -1083,10 +1278,13 @@ void sdScroll(double dx, double dy, uint64_t flags) {
 	post(e);
 }
 
-void sdKey(uint16_t code, int down, uint64_t flags, int modifier) {
+// s, of n, is the character the key gives, whatever the keyboard in use has
+// there; n 0 leaves it to that
+void sdKey(uint16_t code, int down, uint64_t flags, int modifier, const uint16_t *s, int n) {
 	CGEventRef e = CGEventCreateKeyboardEvent(source(), code, down);
 	if (!e) return;
 	if (modifier) CGEventSetType(e, kCGEventFlagsChanged);
+	if (n) CGEventKeyboardSetUnicodeString(e, n, s);
 	CGEventSetFlags(e, flags | (modifier ? 0 : CGEventGetFlags(e) & (kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn)));
 	post(e);
 }
@@ -1099,7 +1297,7 @@ void sdLetGo(void) {
 	for (int b = 0; b < 3; b++)
 		if (CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, b)) sdMouse(2, x, y, b, 1, 0);
 	for (int k = 0; k < 128; k++)
-		if (k != kVK_CapsLock && CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, k)) sdKey(k, 0, 0, k >= kVK_RightCommand && k <= kVK_Function);
+		if (k != kVK_CapsLock && CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, k)) sdKey(k, 0, 0, k >= kVK_RightCommand && k <= kVK_Function, NULL, 0);
 }
 
 void sdType(const uint16_t *s, int n) {
@@ -1164,9 +1362,10 @@ int sdKeyFor(uint32_t ch, int *shift) {
 }
 
 // while text is typed no input method composes with it: the keyboard is
-// the plain one, and the user's own is put back after
-void sdPlainKeyboard(int on) {
+// the plain one, and the user's own is put back after; whether it was switched
+int sdPlainKeyboard(int on) {
 	static TISInputSourceRef was;
+	__block int did = 0;
 	onMain(^{
 		if (on) {
 			if (was) return;
@@ -1177,15 +1376,19 @@ void sdPlainKeyboard(int on) {
 				return;
 			}
 			TISInputSourceRef plain = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
-			if (plain && TISSelectInputSource(plain) == noErr) was = now;
-			else CFRelease(now);
+			if (plain && TISSelectInputSource(plain) == noErr) {
+				was = now;
+				did = 1;
+			} else CFRelease(now);
 			if (plain) CFRelease(plain);
 		} else if (was) {
 			TISSelectInputSource(was);
 			CFRelease(was);
 			was = NULL;
+			did = 1;
 		}
 	});
+	return did;
 }
 
 #pragma mark drawings

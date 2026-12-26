@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/codexcat"
 )
@@ -64,6 +65,65 @@ func TestCodexSignSessionHeaders(t *testing.T) {
 		`{"type":"message","role":"user","content":[{"type":"input_text","text":"and the test?"}]}`)
 	if first == "" || first != next {
 		t.Fatalf("sessions %q and %q", first, next)
+	}
+}
+
+// Codex names a turn's session and thread itself, and only the first agent
+// of a chat has both the same: a spawned one goes with its parent's session
+// and key and a thread of its own, and a review Codex runs for itself with
+// a key of its own on the session it reviews (codex-rs 0.180
+// build_session_headers and prompt_cache_key). Signed on an account, both
+// went as the key: every subagent's thread was its parent's. A Codex is
+// known by what it puts on each turn, not its name, which is the app's in
+// an app; any other agent's request is named by its key, as before.
+func TestCodexSignKeepsCodexsOwnIDs(t *testing.T) {
+	signIn(t)
+	p, _ := find(All(), "codex")
+	const install = `"client_metadata":{"x-codex-installation-id":"11111111-2222-3333-4444-555555555555"}`
+	window := map[string]string{"X-Codex-Window-Id": "child:0"}
+	metadata := map[string]string{"X-Codex-Turn-Metadata": `{"thread_id":"child"}`}
+	for _, tt := range []struct {
+		name            string
+		session, thread string // as the client sent them
+		mark            map[string]string
+		body            string
+		wantS, wantT    string
+	}{
+		{"spawned agent", "parent", "child", window, `{"prompt_cache_key":"parent",` + install + `}`, "parent", "child"},
+		{"spawned agent, by its window alone", "parent", "child", window, `{"prompt_cache_key":"parent"}`, "parent", "child"},
+		{"spawned agent, by its metadata alone", "parent", "child", metadata, `{"prompt_cache_key":"parent"}`, "parent", "child"},
+		{"spawned agent, by its body alone", "parent", "child", nil, `{"prompt_cache_key":"parent",` + install + `}`, "parent", "child"},
+		{"a review's own key", "parent", "review", window, `{"prompt_cache_key":"guardian:parent",` + install + `}`, "parent", "review"},
+		{"the chat itself", "parent", "parent", window, `{"prompt_cache_key":"parent",` + install + `}`, "parent", "parent"},
+		{"a key magpie made for a Codex without one", "parent", "child", window, `{"prompt_cache_key":"made-up"}`, "parent", "child"},
+		{"no thread sent", "parent", "", window, `{"prompt_cache_key":"key"}`, "parent", "key"},
+		{"no session sent", "", "child", window, `{"prompt_cache_key":"key"}`, "key", "child"},
+		{"neither sent", "", "", window, `{"prompt_cache_key":"key"}`, "key", "key"},
+		{"no key", "parent", "child", window, `{}`, "parent", "child"},
+		{"another agent", "s", "t", nil, `{"prompt_cache_key":"key"}`, "key", "key"},
+		{"another agent's metadata", "s", "t", nil, `{"prompt_cache_key":"key","client_metadata":{"user":"u"}}`, "key", "key"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, _ := http.NewRequest("POST", p.Responses+"/responses", nil)
+			for k, v := range map[string]string{"session-id": tt.session, "thread-id": tt.thread} {
+				if v != "" {
+					req.Header.Set(k, v)
+				}
+			}
+			req.Header.Set("session_id", "old")
+			for k, v := range tt.mark {
+				req.Header.Set(k, v)
+			}
+			if err := p.Sign(context.Background(), req, Responses, []byte(tt.body)); err != nil {
+				t.Fatal(err)
+			}
+			if s, th := req.Header.Get("session-id"), req.Header.Get("thread-id"); s != tt.wantS || th != tt.wantT {
+				t.Errorf("session-id %q thread-id %q, want %q and %q", s, th, tt.wantS, tt.wantT)
+			}
+			if v := req.Header.Get("session_id"); v != "" {
+				t.Errorf("session_id %q went", v)
+			}
+		})
 	}
 }
 
@@ -690,7 +750,7 @@ func TestCodexClientSetting(t *testing.T) {
 // app's turns went out as codex_cli_rs through four ChatGPT accounts),
 // its version made the one the version header says; an app running Codex
 // under its own name, or a User-Agent that isn't its originator's, gets
-// magpie's own. A client set in Settings is said instead, as the user
+// magpie's own. Another client set in Settings is said instead, as the user
 // chose.
 func TestCodexSignKeepsTheClientsName(t *testing.T) {
 	signIn(t)
@@ -739,6 +799,121 @@ func TestCodexSignKeepsTheClientsName(t *testing.T) {
 	t.Cleanup(func() { SetCodexClient("") })
 	if h := sign("codex_cli_rs", "codex_cli_rs/0.166.0 (Mac OS 26.6.0; arm64) kitty"); h.Get("originator") != "Codex Desktop" || !strings.HasPrefix(h.Get("User-Agent"), "Codex Desktop/") {
 		t.Fatalf("the app set in Settings, a CLI's turn: %v", h)
+	}
+}
+
+// The Codex app says its own version whole, a pre-release's tag with it, and
+// its own build, whether or not it is the client chosen in Settings (feng on
+// Discord: with the app chosen, its turns went upstream as 0.180.0 of the
+// build 26.1026.10807). Chosen, it is what another agent's turn and an
+// account call say too, as the app on this machine last said it: Orca's
+// went as 0.180.0 of build 26.1218.51556 right after the app had said
+// 0.180.0-alpha.5.1 of 26.1218.51550 (feng again, on v0.1.7616).
+func TestCodexAppSaysItsOwnVersion(t *testing.T) {
+	signIn(t)
+	exe := codexExecutable
+	codexExecutable = func() string { return "" }
+	ForgetCodexClientsForTest()
+	t.Cleanup(func() { codexExecutable = exe; ForgetCodexClientsForTest(); SetCodexClient("") })
+	p, _ := find(All(), "codex")
+	sign := func(originator, ua, ver string) http.Header {
+		t.Helper()
+		req, _ := http.NewRequest("POST", p.Responses+"/responses", nil)
+		if originator != "" {
+			req.Header.Set("originator", originator)
+		}
+		req.Header.Set("User-Agent", ua)
+		if ver != "" {
+			req.Header.Set("version", ver)
+		}
+		if err := p.Sign(context.Background(), req, Responses, []byte(`{"model":"gpt-6.2-sol","prompt_cache_key":"t1"}`)); err != nil {
+			t.Fatal(err)
+		}
+		return req.Header
+	}
+	const app = "Codex Desktop"
+	const ver = "0.180.0-alpha.5.1"
+	const windows = " (Windows 10.0.26300; x86_64) unknown (Codex Desktop; 26.1218.51556)"
+	for _, chosen := range []string{"desktop", ""} {
+		if err := SetCodexClient(chosen); err != nil {
+			t.Fatal(err)
+		}
+		h := sign(app, app+"/"+ver+windows, ver)
+		if h.Get("originator") != app || h.Get("User-Agent") != app+"/"+ver+windows || h.Get("version") != ver {
+			t.Errorf("%q chosen, the app's turn: %v", chosen, h)
+		}
+		// a User-Agent of an older version than the header says
+		if h := sign(app, app+"/0.166.0-alpha.2"+windows, ver); h.Get("User-Agent") != app+"/0.180.0"+windows || h.Get("version") != "0.180.0" {
+			t.Errorf("%q chosen, two versions said: %v", chosen, h)
+		}
+		// what is no version isn't handed on as one
+		if h := sign(app, app+"/0.180.0;x=1"+windows, "0.180.0"); h.Get("User-Agent") != app+"/0.180.0"+windows || h.Get("version") != "0.180.0" {
+			t.Errorf("%q chosen, no version said: %v", chosen, h)
+		}
+	}
+
+	if err := SetCodexClient("desktop"); err != nil {
+		t.Fatal(err)
+	}
+	buildOf := func(ua string) string {
+		_, b, _ := strings.Cut(ua, " unknown (Codex Desktop; ")
+		return strings.TrimSuffix(b, ")")
+	}
+	if got := buildOf(sign("", "opencode/1.0.0", "").Get("User-Agent")); got != codexDesktopBuild {
+		t.Errorf("another agent's turn, no app seen: %s", got)
+	}
+	// the app has said what it is: another agent's turn and an account call
+	// say the same, its tag and its build, one lower than magpie's included
+	saw := func(ver, build string) {
+		SawCodexClient(http.Header{"Originator": {app}, "Version": {ver}, "User-Agent": {app + "/" + ver + " (Windows 10.0.26300; x86_64) unknown (Codex Desktop; " + build + ")"}})
+	}
+	says := func(when, ver, build string) {
+		t.Helper()
+		h := sign("orca_desktop", "orca_desktop/0.180.0 (Windows 10.0.26300; x86_64) unknown (orca_desktop; 0.0.0)", "0.180.0")
+		if ua := h.Get("User-Agent"); h.Get("originator") != app || !strings.HasPrefix(ua, app+"/"+ver+" (") || buildOf(ua) != build || h.Get("version") != ver {
+			t.Errorf("%s, another agent's turn, want %s of build %s: %v", when, ver, build, h)
+		}
+		if ua := codexAccountHeaders("acct-1")["User-Agent"]; buildOf(ua) != build {
+			t.Errorf("%s, an account call, want build %s: %s", when, build, ua)
+		}
+	}
+	saw(ver, "26.1218.51550")
+	says("the app seen", ver, "26.1218.51550")
+	if ua := codexAccountHeaders("acct-1")["User-Agent"]; !strings.HasPrefix(ua, app+"/"+ver+" (") {
+		t.Errorf("the app seen, an account call: %s", ua)
+	}
+	// magpie started again, before the app asks it anything
+	codexAppSeen.Lock()
+	codexAppSeen.path, codexAppSeen.said = "", codexAppSaid{}
+	codexAppSeen.Unlock()
+	says("after a restart", ver, "26.1218.51550")
+	// the app updated, then an older one put back
+	saw("0.180.0-alpha.6", "26.1220.1")
+	says("the app updated", "0.180.0-alpha.6", "26.1220.1")
+	saw(ver, "26.1218.51550")
+	says("the app put back", ver, "26.1218.51550")
+	// a release newer than the app's is known: its number has no tag
+	SawCodexClient(http.Header{"Originator": {"codex_cli_rs"}, "Version": {"0.181.0"}, "User-Agent": {"codex_cli_rs/0.181.0 (Mac OS 26.6.0; arm64) xterm"}})
+	says("a newer Codex seen", "0.181.0", "26.1218.51550")
+	// what is no version or no build says nothing of the app
+	saw("0.181.0;x=1", "26.1.1")
+	says("no version said", "0.181.0", "26.1218.51550")
+
+	// not heard of for a month: the build magpie knows, not one long updated
+	codexAppSeen.Lock()
+	codexAppSeen.said.At = time.Now().Add(-codexAppKept - time.Hour)
+	codexAppSeen.Unlock()
+	says("the app not seen for a month", "0.181.0", codexDesktopBuild)
+
+	// a file that says nothing readable is no app
+	for _, b := range []string{"{", `{"version":"0.181.0-alpha.1","build":"x) y"}`, `{"version":"","build":"26.1.1"}`} {
+		if err := os.WriteFile(codexAppFile(), []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		codexAppSeen.Lock()
+		codexAppSeen.path = ""
+		codexAppSeen.Unlock()
+		says("kept as "+b, "0.181.0", codexDesktopBuild)
 	}
 }
 

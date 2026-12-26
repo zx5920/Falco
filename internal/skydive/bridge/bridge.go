@@ -42,6 +42,7 @@ import (
 	"github.com/pion/sctp"
 	"github.com/pion/srtp/v3"
 
+	"github.com/yetone/magpie/internal/netguard"
 	"github.com/yetone/magpie/internal/skydive/relay"
 )
 
@@ -84,6 +85,11 @@ type Options struct {
 	// client is told before it ends, nil for none.
 	Live func() (last []byte, on bool)
 	Look time.Duration
+	// Sound is given the sound the client sends with Host, packet by packet
+	// as it comes: its number, its time (48 kHz) and its Opus, which is the
+	// caller's again once Sound returns. It must not wait. nil is a session
+	// that takes no sound.
+	Sound func(seq uint16, at uint32, opus []byte)
 	// Opened is told of each channel the client opens with Host, once it
 	// can be told something (Say). It holds up that channel alone.
 	Opened func(channel string)
@@ -300,7 +306,7 @@ func (b *Bridge) reach(to []relay.Far) {
 			}
 			f.udp = netip.AddrPortFrom(at.Addr().Unmap(), at.Port())
 			udp := b.udp.to(f.udp.Addr())
-			if udp == nil {
+			if udp == nil || netguard.HeldAddrPort(f.udp) != nil {
 				continue
 			}
 			f.way = &way{name: t.String(), send: func(p []byte) {
