@@ -105,7 +105,11 @@ try {
 			# those the way this fork has them and finish the merge. Anything
 			# else is a real conflict and stops the build.
 			$unmerged = @(& git diff --name-only --diff-filter=U)
-			$known = @($unmerged | Where-Object { $_ -and ($_ -match '^(docs|site)/' -or $_ -eq "README.md" -or $_ -eq "README.zh-CN.md") })
+			# git may offer to move a new upstream site/ file into this fork's
+			# brand/_overlay/site/ (the directory it sees as site/'s rename);
+			# it is still upstream's site file and is dropped like the rest.
+			$stray = @($unmerged | Where-Object { $_ -and $_ -match '^brand/_overlay/site/' })
+			$known = @($unmerged | Where-Object { $_ -and ($_ -match '^(docs|site)/' -or $_ -eq "README.md" -or $_ -eq "README.zh-CN.md" -or $_ -match '^brand/_overlay/site/') })
 			if (-not $unmerged -or $known.Count -ne $unmerged.Count) {
 				Fail ("merging upstream/$UpstreamBranch conflicted — the fork must only commit brand/, sync.ps1 and .github/workflows:`n" + ($merge -join "`n"))
 			}
@@ -115,6 +119,9 @@ try {
 				RunGit @("add", "--", "README.md") | Out-Null
 			}
 			RunGit @("rm", "-r", "-q", "-f", "--ignore-unmatch", "--", "docs", "site", "README.zh-CN.md") | Out-Null
+			if ($stray.Count -gt 0) {
+				RunGit (@("rm", "-f", "--ignore-unmatch", "--") + $stray) | Out-Null
+			}
 			$finish = & git @ident commit --no-edit 2>&1
 			if ($LASTEXITCODE -ne 0) { Fail ("merging upstream/$UpstreamBranch stopped at a docs/site/README removal:`n" + ($finish -join "`n")) }
 			Write-Host "   upstream: $($unmerged.Count) docs/site/README changes dropped (the fork has its own)"

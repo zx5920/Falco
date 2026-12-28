@@ -123,8 +123,11 @@ this repo under Actions; ours is `follow-upstream.yml`.
 this fork at all (2.4 MB and 69 MB, neither in the binary). They were removed
 in a commit, which makes every upstream edit there a modify/delete conflict;
 `sync.ps1` resolves those by keeping the files deleted and finishing the merge,
-and drops any file upstream adds back under those two paths. A conflict outside
-`docs/`, `site/` and the README still stops the build, as it should.
+and drops any file upstream adds back under those two paths. A new `site/` file
+that git proposes moving into `brand/_overlay/site/` (rename detection from the
+earlier deletion) is upstream's site file too and is dropped the same way. A
+conflict outside `docs/`, `site/`, those suggested paths and the README still
+stops the build, as it should.
 
 The repository's `README.md` is this fork's own too (`brand/_overlay/README.md`
 is the master copy, and the build overwrites it again). `README.zh-CN.md` was

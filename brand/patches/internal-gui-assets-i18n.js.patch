@@ -1,9 +1,9 @@
 diff --git a/internal/gui/assets/i18n.js b/internal/gui/assets/i18n.js
-index 65511be70..c082f98e5 100644
+index baad2b4c3..a88bdc7ba 100644
 --- a/internal/gui/assets/i18n.js
 +++ b/internal/gui/assets/i18n.js
-@@ -37113,9 +37113,21 @@ function dateFmt(opts) {
-   return f;
+@@ -37332,9 +37332,21 @@ function byWords(a, b, opts) {
+   return c.compare(a, b);
  }
  
 +// brandText is the app's name in its own prose: the templates are written
@@ -24,7 +24,7 @@ index 65511be70..c082f98e5 100644
    tSaid = out;
    tAsked = s;
    if (!vars) tLate[tLate.n = tLate.n + 1 & 15] = out;
-@@ -37192,8 +37204,8 @@ function noticeTime(s) {
+@@ -37418,8 +37430,8 @@ function noticeTime(s) {
  let noticeRes;
  function tNotice(s) {
    // English is as kestrel wrote it, but for a time in it
@@ -35,7 +35,7 @@ index 65511be70..c082f98e5 100644
    noticeRes ??= NOTICES.map((en) => {
      const parts = en.split(/\{(\w+)\}/), names = [];
      let re = "";
-@@ -37213,7 +37225,7 @@ function tNotice(s) {
+@@ -37439,7 +37451,7 @@ function tNotice(s) {
        const m = n.re.exec(rest);
        if (m && (!hit || m[0].length > hit.m[0].length || (m[0].length === hit.m[0].length && n.fixed > hit.n.fixed))) hit = { n, m };
      }
