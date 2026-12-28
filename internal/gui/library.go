@@ -69,7 +69,7 @@ func subagentModels() []subagentModel {
 	out := []subagentModel{}
 	set := settings.Shared() // Model IDs as names, read once for the list
 	for _, e := range provider.CodexSubagentModels() {
-		m := subagentModel{ID: e.ID, Name: e.Shown(set), Note: e.Provider.Shown(), Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
+		m := subagentModel{ID: e.ID, Name: e.Shown(&set), Note: e.Provider.Shown(), Group: e.Group != "", Efforts: e.Efforts, Icons: e.Icons, Context: e.Context}
 		if e.Provider != nil && !m.Group {
 			m.Provider, m.PName, m.Icon = e.Provider.ID, e.Provider.Shown(), e.Provider.Icon
 		}
@@ -437,6 +437,7 @@ func libraryRoutes(mux *http.ServeMux, w Windows) {
 	mux.HandleFunc("GET /api/library/check/found-skills", checkOf(library.ScanFoundSkill, library.ScanFoundSkills))
 	// and of the MCP servers the agents have that the library doesn't
 	mux.HandleFunc("GET /api/library/check/found-servers", checkOf(library.ScanFoundServer, library.ScanFoundServers))
+	mux.HandleFunc("GET /api/library/check/found-plugins", checkOf(library.ScanFoundPlugin, library.ScanFoundPlugins))
 	// a market server's check before it is added, filled in as adding it
 	// would: its package is read only where a runner keeps it already
 	mux.HandleFunc("POST /api/library/check/market-server", func(rw http.ResponseWriter, r *http.Request) {

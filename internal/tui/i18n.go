@@ -45,6 +45,26 @@ func trf(format string, args ...any) string {
 // follow the GUI's (internal/gui/assets/i18n.js) where both say the same.
 var zhWords = sync.OnceValue(func() map[string]string {
 	return map[string]string{
+		// the check of plugins and skills, on the Library page
+		"check":                   "安全检查",
+		"ads or promotion":        "广告或推广",
+		"sends data out":          "向外发送数据",
+		"downloads and runs code": "下载并运行代码",
+		"reads credentials":       "读取凭据",
+		"hidden text":             "隐藏文字",
+		"uses the network":        "访问网络",
+		"program file":            "程序文件",
+		"reads a secret":          "读取密钥",
+		"given a secret":          "传给它密钥",
+		"not encrypted":           "未加密",
+		"version not pinned":      "未固定版本",
+		"not fully checked":       "没有查全",
+		"of note":                 "值得留意",
+		"and %d more":             "另有 %d 条",
+		"filter what it found":    "筛选检查结果",
+		"the check found nothing here. It goes by local rules, which can miss things":      "没有发现问题。检查只用本机规则，可能有遗漏",
+		"the check is off, so nothing was read. Settings › Privacy in the app turns it on": "安全检查已关闭，没有读取任何内容。可在应用的「设置 › 隐私」里打开",
+
 		"card actions":                    "卡片操作",
 		"sign-in ran out":                 "登录已失效",
 		"sign-in ends in 1 day":           "登录将在 1 天后失效",
@@ -293,6 +313,8 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"left":                                                       "剩余",
 		"no usage reported":                                          "未报告用量",
 		"not spent":                                                  "未使用",
+		"+%d key":                                                    "+%d 个密钥",
+		"+%d keys":                                                   "+%d 个密钥",
 		"until %s":                                                   "直到 %s",
 		"reset %s, not read since":                                   "%s 已重置，之后还没读过",
 		"Unlimited":                                                  "无限",
@@ -395,9 +417,11 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"standard speed":  "标准速度",
 		"found by magpie: a change makes it yours":           "由 magpie 发现：修改后归你所有",
 		"models · the first that can take a request gets it": "模型 · 由第一个能接受请求的模型处理",
-		"fast":       "快速",
-		"Ultrafast":  "极速",
-		"by pattern": "按模式匹配",
+		"fast":             "快速",
+		"Ultrafast":        "极速",
+		"by pattern":       "按模式匹配",
+		"only by rule":     "只接规则指定的请求",
+		"no rule names it": "没有规则指定它",
 		"switched off: skipped until it is on again":               "已关闭：开启前会被跳过",
 		"patterns · every model they match now, after those named": "模式 · 在列出的模型之后，当前匹配到的所有模型",
 		"matches nothing now":                                      "目前没有匹配的模型",
@@ -583,6 +607,7 @@ var zhWords = sync.OnceValue(func() map[string]string {
 		"memory thinking":                  "记忆思考",
 		"advisor wait":                     "顾问等待",
 		"advisor wakes on":                 "顾问唤醒时机",
+		"advisor interval":                 "顾问审查间隔",
 		ruleHint: `use=<模型>，再加任意几项：tokens=200k · images · effort=on|low|medium|high|xhigh|max · agents=codex,claude
 intent="一个简单问题"（由路由组的 classifier=<模型> 判断）· compact
 time=09:00-18:00（22:00-08:00 跨过午夜）· days=mon-fri · tz=Asia/Shanghai（不填则用这台电脑的时区）· folders=~/work/acme,~/oss · except-folders=~/old · at=<n> 指定它的位置

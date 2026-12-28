@@ -66,6 +66,9 @@ const groupUsage = `usage:
                                           speed=fast|ultrafast|standard (the group's own: every model with a fast mode
                                           and none of its own above is sent at it; standard, the default, leaves it to the agent),
                                           standard=<m1>[,m2…] (the models left at the agent's own speed whatever speed= says),
+                                          rule-only=<m1>[,m2…] (the models that take only the requests a rule of the
+                                          group sends them: for any other they are out of the group, not tried and
+                                          not a fallback; one no rule names is sent nothing; empty for none),
                                           weight=<m1>=<n>[,m2=<n>…] (each model's share under routing=weight,
                                           0.1 to 1000 with one decimal at most; a model not named keeps its own,
                                           1 by default; empty for all 1),
@@ -772,6 +775,20 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 				}
 				g.SetMemberTier(id, provider.SpeedStandard)
 			}
+		case "rule-only", "only-by-rule":
+			// the members that take only what a rule of the group sends
+			// them (#2101), as they are in the group
+			g.RuleOnly = nil
+			for _, m := range splitIDs(v, inGroup(g.Members)) {
+				m, _ = provider.MemberFast(m)
+				id, perr := pickMember(g.Members, m)
+				if perr != nil {
+					return perr
+				}
+				if !slices.Contains(g.RuleOnly, id) {
+					g.RuleOnly = append(g.RuleOnly, id)
+				}
+			}
 		case "weight", "weights":
 			// each member's share when the group routes by weight (#1910):
 			// those named, the rest kept; empty for every one 1 again
@@ -838,7 +855,7 @@ func applyGroupPairs(g *provider.Group, pairs []string, resolve func(string) (st
 				g.Review, err = pickMember(g.Members, v)
 			}
 		default:
-			return fmt.Errorf("unknown field %q (fields: name, note, models, models+, models-, routing, pick, review, stays, context, levels, family, effort, classifier, intent-sure, classify-prompt, classify-image, wait-full, fast, ultra, speed, standard, weight, cap, listed; magpie group help)", k)
+			return fmt.Errorf("unknown field %q (fields: name, note, models, models+, models-, routing, pick, review, stays, context, levels, family, effort, classifier, intent-sure, classify-prompt, classify-image, wait-full, fast, ultra, speed, standard, rule-only, weight, cap, listed; magpie group help)", k)
 		}
 		if err != nil {
 			return err
@@ -959,7 +976,7 @@ func groupCmd(args []string) error {
 		if len(rest) < 1 {
 			return fmt.Errorf("magpie group rm <id>…")
 		}
-		gs, err := removeGroups(rest)
+		gs, moved, err := removeGroups(rest)
 		if err != nil {
 			return err
 		}
@@ -970,6 +987,7 @@ func groupCmd(args []string) error {
 				fmt.Println(green.Render("✓"), "removed", bold.Render(g.Name))
 			}
 		}
+		printMoved(moved)
 		return nil
 	case "pick", "use":
 		if len(rest) != 2 {
@@ -1129,39 +1147,42 @@ func removedOnly(ref string) (string, bool) {
 	return "", false
 }
 
-// removeGroups removes the groups refs name, all or none (lc on Discord).
-func removeGroups(refs []string) ([]provider.Group, error) {
+// removeGroups removes the groups refs name, all or none (lc on Discord),
+// and moves the agents on them.
+func removeGroups(refs []string) ([]provider.Group, []agent.Move, error) {
 	if len(refs) == 1 {
-		g, err := removeGroup(refs[0])
-		return []provider.Group{g}, err
+		g, moved, err := removeGroup(refs[0])
+		return []provider.Group{g}, moved, err
 	}
 	var gs []provider.Group
 	var ids []string
 	for _, ref := range refs {
 		g, err := findGroup(ref)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if g.Hidden {
-			return nil, fmt.Errorf("%s is removed already; magpie group restore %s brings it back", g.ID, g.ID)
+			return nil, nil, fmt.Errorf("%s is removed already; magpie group restore %s brings it back", g.ID, g.ID)
 		}
 		gs, ids = append(gs, g), append(ids, g.ID)
 	}
-	return gs, provider.DeleteGroups(ids)
+	moved, err := agent.DeleteGroups(ids)
+	return gs, moved, err
 }
 
-func removeGroup(ref string) (provider.Group, error) {
+func removeGroup(ref string) (provider.Group, []agent.Move, error) {
 	g, err := findGroup(ref)
 	if err != nil {
 		if id, ok := removedOnly(ref); ok {
-			return g, fmt.Errorf("%s is removed already (and no two providers serve its model now); magpie group restore %s brings it back", id, id)
+			return g, nil, fmt.Errorf("%s is removed already (and no two providers serve its model now); magpie group restore %s brings it back", id, id)
 		}
-		return g, err
+		return g, nil, err
 	}
 	if g.Hidden {
-		return g, fmt.Errorf("%s is removed already; magpie group restore %s brings it back", g.ID, g.ID)
+		return g, nil, fmt.Errorf("%s is removed already; magpie group restore %s brings it back", g.ID, g.ID)
 	}
-	return g, provider.DeleteGroup(g.ID)
+	moved, err := agent.DeleteGroup(g.ID)
+	return g, moved, err
 }
 
 func restoreGroup(ref string) (provider.Group, error) {
@@ -1569,7 +1590,7 @@ func showGroup(g provider.Group) error {
 	if g.Unlists {
 		kv("listed", "no"+muted.Render("  its models are offered through the group alone; listed=yes lists them too"))
 	}
-	names := catalogByID()
+	names, unruled := catalogByID(), g.Unruled()
 	for i, id := range g.Members {
 		k := ""
 		if i == 0 {
@@ -1596,7 +1617,13 @@ func showGroup(g provider.Group) error {
 			if slices.Contains(g.Matched, id) {
 				l += " · by pattern"
 			}
+			if g.IsRuleOnly(id) {
+				l += " · only by rule"
+			}
 			line += muted.Render("  " + l)
+			if slices.Contains(unruled, id) {
+				line += amber.Render(" · no rule names it, so nothing goes to it")
+			}
 		} else {
 			model, _ := provider.MemberEffort(id)
 			line = faint.Render(line) + amber.Render("  "+whyNotServed(model)+" now, skipped")

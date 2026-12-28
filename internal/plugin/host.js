@@ -790,6 +790,25 @@ async function proxyFor(input) {
   return global && (await onLAN(host)) ? "" : p
 }
 
+// proxyAsked is magpie.proxy: the proxy a fetch of url made here and now
+// goes through, the account's own or magpie's, "" for none. It is for what
+// a plugin opens past fetch, http2.connect and a program it starts, which
+// take it by themselves: a WebSocket, node:https, an SDK's connection pool,
+// a CLI's --proxy (abcd___1 on Discord). ws and wss go as http and https, a
+// bare host and any other scheme as https; no url is any host outside the
+// user's network. redact hides a login in it, for a log.
+async function proxyAsked(url, opts) {
+  let u = "https://magpie.invalid"
+  if (url != null) {
+    u = url instanceof Request ? url.url : String(url).trim()
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = `https://${u}`
+    if (!/^https?:/i.test(u)) u = u.replace(/^[^:]*/, /^ws:/i.test(u) ? "http" : "https")
+    if (!hostOf(u)) throw new TypeError(`magpie.proxy: ${url} is no address`)
+  }
+  const p = url == null ? proxyOf(u).p : await proxyFor(u)
+  return opts?.redact ? p.replace(/\/\/[^/]*@/, "//***@") : p
+}
+
 // reach is what a check's fetches came to: whether one got an answer, and
 // the first that got none
 const reach = new AsyncLocalStorage()
@@ -2072,8 +2091,9 @@ async function loadPlugins(list, ahead) {
     // strips them on Chat relay. checkinActionRequired says this magpie
     // takes auth.checkin's action_required outcome (#9960), for a plugin
     // to feature-detect before answering it: an older one turns it into
-    // failed and asks again every half hour.
-    magpie: { option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true, askedOnlySearches: true, chatSearches: true, searchCards: true, checkinActionRequired: true },
+    // failed and asks again every half hour. proxy(url) answers the proxy
+    // that url takes from here (proxyAsked).
+    magpie: { proxy: proxyAsked, option: optionValue, options: optionValues, load: reportLoad, tag: reportTag, usage: reportUsage, account: keyFor, cardActions: true, askedOnlySearches: true, chatSearches: true, searchCards: true, checkinActionRequired: true },
   }
   // pi's packages and extensions are loaded as pi loads them (pi.js)
   let pi
@@ -5337,6 +5357,10 @@ const handlers = {
     await loadPlugins(p.plugins ?? [], p.ahead ?? [])
     // from here on, when magpie holds this host as the one calls go to
     watchHeavy(p.heavy)
+    if (p.rest?.quietMillis > 0) {
+      rest.quiet = p.rest.quietMillis
+      rest.every = Math.max(Number(p.rest.everyMillis) || 0, 0)
+    }
     const paths = new Map((p.plugins ?? []).filter((x) => x.path).map((x) => [x.spec, x.target]))
     return { plugins: loaded.map(withProviders).map((l) => withFiles(l, paths.get(l.spec))) }
   },
@@ -5470,8 +5494,30 @@ function waitForReady(record) {
 }
 let pending = 0
 let closed = false
+
+// rest is when a quiet host gives its memory back: once it has had no call
+// to answer for quiet ms, and no more often than every ms. Bun.shrink runs
+// a full collection, drops the compiled code and hands the system the
+// pages the allocator kept; a host left to itself goes on holding what its
+// busiest moment took. What is called again is compiled again, a few ms of
+// the next call, so a host asked nothing since its last rest is left alone.
+const rest = { quiet: 0, every: 0, at: -Infinity, timer: undefined }
+function restLater() {
+  if (!(rest.quiet > 0)) return
+  clearTimeout(rest.timer)
+  const wait = Math.max(rest.quiet, rest.at + rest.every - performance.now())
+  rest.timer = setTimeout(() => {
+    if (pending > 0) return // its end asks for the next
+    rest.at = performance.now()
+    Bun.shrink?.()
+  }, wait)
+  rest.timer.unref?.()
+}
+
 const done = () => {
-  if (--pending === 0 && closed) leave(0)
+  if (--pending !== 0) return
+  if (closed) leave(0)
+  else restLater()
 }
 
 const gatewayInflight = new Map() // RPC id -> AbortController

@@ -10,6 +10,8 @@ let gatewayAccountNames = {};
 // (LeiWang_2000 on X), for the badges' words
 let gatewayAccountGroups = [];
 let gatewayKeysRead = 0;
+// gatewayKeysLoading is the read of a load on its way, 0 when none is
+let gatewayKeysLoading = 0;
 // gatewayUsageHidden: the header's Hide usage was clicked, so the keys'
 // usage lines (today, this month, in all) are left off and the list reads
 // clean (chen on Discord). Kept in settings.json (gateway-key-usage), so
@@ -58,13 +60,38 @@ async function selectConnectKey(id) {
   if (!key) return;
   try {
     const out = await api("caller-keys/copy-key", { key: id });
-    if (connectKeyID !== id || gatewayKeys?.find((k) => k.id === id) !== key) return;
+    // by its mask: a refresh meanwhile reads the same key into a new list
+    if (connectKeyID !== id || gatewayKeys?.find((k) => k.id === id)?.masked !== key.masked) return;
     connectSecret = { id, secret: out.secret };
     if (view === "gateway") renderConnect();
   } catch (e) { status(t(e.message), "err"); }
 }
+// gatewayHeld: while the mouse or a finger is down on the page, what would
+// draw it again (draw) waits until it is let go. A press and a lift on two
+// different buttons are no click: a list drawn between them, by the window
+// coming back, the providers' poll or what a key has spent, took the click
+// with it, and now and then a key's models menu didn't open (isaac on
+// Discord). A finger's click comes a while after its lift; a press never
+// let go (dragged out of the window) holds nothing for long.
+let gatewayPress = 0;
+const gatewayLater = new Set();
+const gatewayHeld = (draw) => performance.now() - gatewayPress < 5e3 && !!gatewayPress && !!gatewayLater.add(draw);
+document.addEventListener("pointerdown", (e) => {
+  if (e.button === 0 && !e.ctrlKey && e.target.closest?.("#view-gateway")) gatewayPress = performance.now();
+}, true);
+for (const up of ["pointerup", "pointercancel"]) document.addEventListener(up, (e) => {
+  const press = gatewayPress;
+  if (press) setTimeout(() => {
+    if (gatewayPress !== press) return;
+    gatewayPress = 0;
+    const later = [...gatewayLater];
+    gatewayLater.clear();
+    if (view === "gateway" && providers) for (const draw of later) draw();
+  }, e.pointerType === "mouse" ? 0 : 350);
+}, true);
+
 async function loadGatewayKeys() {
-  const read = ++gatewayKeysRead;
+  const read = gatewayKeysLoading = ++gatewayKeysRead;
   try {
     const out = await api("caller-keys");
     if (read !== gatewayKeysRead) return;
@@ -84,6 +111,8 @@ async function loadGatewayKeys() {
     if (gatewayKeys !== null) return status(t(e.message), "err");
     gatewayKeysErr = e.message;
     renderGatewayKeys();
+  } finally {
+    if (gatewayKeysLoading === read) gatewayKeysLoading = 0;
   }
 }
 
@@ -94,9 +123,12 @@ async function loadGatewayKeys() {
 // It runs as the page is drawn again (the window back, a Refresh) and on
 // a timer while the page is in sight; the list is drawn again only when
 // it changed, and not while a key is being added, renamed or its limit
-// edited, nor while an action is on its way.
+// edited, nor while an action is on its way. Nor is it read while a load
+// is: the page opened reads the keys, and is drawn as its providers come
+// in, whose refresh took the load's place, so a list neither could read
+// was said nowhere (#4383).
 async function refreshGatewayKeys() {
-  if (gatewayKeys === null || gatewayKeysBusy) return;
+  if (gatewayKeys === null || gatewayKeysBusy || gatewayKeysLoading) return;
   const read = ++gatewayKeysRead;
   let out;
   try { out = await api("caller-keys"); } catch { return; }
@@ -112,11 +144,17 @@ async function refreshGatewayKeys() {
     hidden === gatewayUsageHidden
   ) return;
   if (gatewayKeyDraft !== null || gatewayLimit !== null || $("#gatewayKeys .rename-in")) return;
+  if (gatewayHeld(refreshGatewayKeys)) return;
+  // Connect's key given a new secret, renamed, switched off or removed
+  // elsewhere (another window, the command line) is read again (#11684)
+  const connect = (list) => { const k = list.find((k) => k.id === connectKeyID); return k && !k.off ? k.name + " " + k.masked : ""; };
+  const moved = connect(keys) !== connect(gatewayKeys);
   gatewayKeys = keys;
   gatewayAccountNames = names;
   gatewayAccountGroups = groups;
   gatewayUsageHidden = hidden;
   renderGatewayKeys();
+  if (moved && view === "gateway" && providers) selectConnectKey(connectKeyID);
 }
 // the timer: only while the Gateway page is in sight, as a look with
 // nothing to do wakes the web content process all the same (#3185), and
@@ -418,14 +456,17 @@ function gatewayKeysArrange(list, rows) {
 // the key page (the gateway's /me): where a key's holder, with their key
 // alone, sees what it has used and may use and the setup for their agents
 // (zytszone on X: a department shares one magpie, whose app its people
-// can't be given). Its address is the one other machines reach.
+// can't be given). Its address is one other people's computers open
+// (lanFar); with none known, in a container opened as localhost, the line
+// says the path and whose address it is at, with nothing to copy.
 function gatewayKeyPage() {
-  const g = providers?.gateway, lan = gwFar(g);
+  const g = providers?.gateway, lan = lanFar(gwLAN(g), g?.container);
   const at = g?.publicURL || (lan.includes(connectURL) ? connectURL : lan[0]);
-  if (!at || !gatewayKeys?.length) return null;
-  const url = at.replace(/\/+$/, "") + "/me";
+  if (!at && !(g?.lan && g.container) || !gatewayKeys?.length) return null;
+  const url = (at || "").replace(/\/+$/, "") + "/me";
   const p = el("div", "usage-note gw-key-page");
-  p.append(el("span", "", t("Key holders see their usage and setup at")), " ", el("code", "", url), copyBtn(url, t("Key page")));
+  p.append(el("span", "", t("Key holders see their usage and setup at")), " ", el("code", "", url),
+    at ? copyBtn(url, t("Key page")) : el("span", "", " · " + t("Other devices open it at the host’s own address, which MAGPIE_PUBLIC_URL puts here")));
   return p;
 }
 
@@ -1214,7 +1255,8 @@ function gatewayModelsBadge(k) {
     e.preventDefault();
     e.stopPropagation();
     if (b.classList.contains("open")) return closeProtoMenu();
-    const loading = keyModelsLoading = { id: k.id, open };
+    // clicked again while its list is on the way: the first answer opens it
+    const loading = keyModelsLoading?.id === k.id ? keyModelsLoading : (keyModelsLoading = { id: k.id, open });
     let models = [], accounts = [], groups = [], bare = [];
     try { ({ models, accounts, groups, providers: bare } = await api("caller-keys/models")); } catch (err) {
       if (keyModelsLoading === loading) keyModelsLoading = null;
@@ -2358,6 +2400,14 @@ function restLineOf(r, model, title, name, lifted) {
 const accountRestLines = (p, user) => {
   const u = String(user).toLowerCase(), rs = p.accountRests?.[u] || [];
   return rs.filter(restShown).map((r) => restLineOf(r, r.model, r.model ? t("Until then {model} goes to another account; its other models are used as before", { model: r.model }) : t("The gateway passes this account over until then, and tries the next one"), r.model ? r.model + " · " + shownText(p, user) : shownText(p, user), () => p.accountRests[u] = rs.filter((x) => x !== r)));
+};
+
+// accountRestsRead: p's rests again, once user's usage has been read and
+// the row says one: a 429 that reading ended goes from the row with it
+const accountRestsRead = async (p, user) => {
+  if (!p?.accountRests?.[String(user).toLowerCase()]) return;
+  const next = (await api("providers").catch(() => null))?.providers?.find((x) => x.id === p.id), shown = next && provById(p.id);
+  if (shown) shown.accountRests = next.accountRests;
 };
 
 // a key's rest, worded as the Routing page words a failure

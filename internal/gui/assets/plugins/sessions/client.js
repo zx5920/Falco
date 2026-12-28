@@ -103,6 +103,7 @@ magpie.plugin("sessions", (ctx) => {
   const openTo = new Set();   // folders to open down to at the next draw, with every folder over them, by cwd
   const folderBoxes = new Map(); // each folder's box as drawn, by cwd
   const folderFolds = new Map(); // each folder's fold as drawn, by its key
+  const inSight = new Set();  // the folders of the tree as last drawn whole, by keyOf
   let openedFor = "";         // the agent the folders were first unfolded for
   let detail = "";            // the session opened to its details, by agent/id
   const talkOpen = new Set(); // conversations whose sheet was opened, by agent/id
@@ -250,7 +251,7 @@ magpie.plugin("sessions", (ctx) => {
       try { d = await api(manageURL(was, data.sessions.length)); } catch { return fillSoon(); }
       if (n !== loading || !data || data.agent !== was || d?.agent !== was) return;
       data = { ...data, ...d, agents: d?.agents || [], sessions: sessionsOf(d), trash: d?.trash || [], agent: was };
-      if (view === "sessions" && !trashOn) redrawList(); // the pages shown stay
+      if (view === "sessions" && !trashOn) inPlace(redrawList); // the pages shown stay
       fillSoon();
     }, 1500);
   }
@@ -304,14 +305,26 @@ magpie.plugin("sessions", (ctx) => {
       }
       data = { ...data, agents: d.agents || data.agents, sessions, total: d.total, more: !!d.more };
     }
-    if (view === "sessions" && !trashOn) redrawList();
+    if (view === "sessions" && !trashOn) inPlace(redrawList);
     fillSoon();
   }
 
-  // the end of the list coming into sight as the reader scrolls loads more
-  function olderNear() {
-    const b = !olderBusy && data?.more && page?.querySelector(".sm-older");
-    if (b && b.getBoundingClientRect().top < innerHeight + 400) older();
+  // inPlace draws the list again with the first row in view that is still
+  // there where it was on screen: a folder that comes in over it moves the
+  // view, not the row. A page at its top stays at its top.
+  function inPlace(draw) {
+    const marks = () => [...folderFolds].map(([k, e]) => ["f" + keyOf(k), e])
+      .concat([...page.querySelectorAll(".row.sm-sess")].map((e) => ["s" + e.dataset.id, e]));
+    const y = (e) => e.getBoundingClientRect().top;
+    const from = y(page), to = from + page.clientHeight;
+    const was = page.scrollTop < 1 ? [] : marks().map(([k, e]) => [k, y(e)]).filter(([, at]) => at >= from && at < to).sort((a, b) => a[1] - b[1]);
+    draw();
+    const now = was.length ? new Map(marks()) : null;
+    const kept = was.find(([k]) => now.has(k));
+    if (!kept) return;
+    if (held?.v === page) held = null; // the press that asked for more held its button, now gone
+    page.scrollTop += y(now.get(kept[0])) - kept[1];
+    readerLeaves(page);
   }
 
   // reveal: the Sessions page, from the Usage page's list (#752):
@@ -534,10 +547,12 @@ magpie.plugin("sessions", (ctx) => {
     if (page.querySelector(".sm-agent-pick.open")) closeProtoMenu();
     page.classList.toggle("loading", !data?.sessions && !failed);
     page.replaceChildren(head(), body());
+    const bar = page.querySelector(".sm-head");
     const wrap = page.querySelector(".sm-switch");
     const tabs = wrap.querySelector(".sm-agents");
     const pick = wrap.querySelector(".sm-agent-pick");
     const filter = page.querySelector(".sm-filter");
+    const go = page.querySelector(".sm-toset");
     const sel = page.querySelector(".sm-select"), comes = [filter, page.querySelector(".sm-find-opts"), sel];
     const fit = () => {
       if (!wrap.offsetWidth) return;
@@ -546,16 +561,34 @@ magpie.plugin("sessions", (ctx) => {
       const hid = comes.map((x) => x.hidden), word = sel.textContent;
       if (data?.agents.length) for (const x of comes) x.hidden = x === sel && !data.agents.some((a) => a.deletable);
       sel.textContent = t("Select");
-      filter.style.flexBasis = "";
-      const room = parseFloat(getComputedStyle(wrap).width);
       const focused = document.activeElement;
+      // on one line, or on two where that cuts what is in it
+      let compact;
+      for (const two of [false, true]) {
+        bar.classList.toggle("two-lines", two);
+        compact = tooWide();
+        if (whole()) break;
+      }
+      comes.forEach((x, i) => { x.hidden = hid[i]; });
+      sel.textContent = word;
+      if (!compact && pick.classList.contains("open")) closeProtoMenu();
+      if (compact && tabs.contains(focused)) pick.focus({ preventScroll: true });
+      else if (!compact && focused === pick) tabs.querySelector(".on")?.focus({ preventScroll: true });
+    };
+    // whether the tabs give way to the menu; the one chosen is shown
+    const tooWide = () => {
+      filter.style.flexBasis = "";
+      wrap.classList.remove("menu");
       // Measure the actual labels, including language, font and text zoom,
       // rather than guessing a breakpoint or a number of agents.
       tabs.hidden = false;
+      const room = parseFloat(getComputedStyle(wrap).width);
       // the search gives way to the tabs, down to its least, before the menu
-      // takes them (Settings › came into the head beside them)
-      // (a narrow window's head is a grid, where it can't)
-      const fw = getComputedStyle(filter.parentElement).display === "flex" ? filter.offsetWidth : 0;
+      // takes them (Settings › came into the head beside them). One on a
+      // line of its own, as on a narrow window or a phone's or tablet's
+      // web page, has no room to give: it came up beside the tabs and left
+      // them a sliver (jimlee0824v2 on X, an unfolded Galaxy Fold7)
+      const fw = filter.getBoundingClientRect().top < wrap.getBoundingClientRect().bottom ? filter.offsetWidth : 0;
       const wide = (over) => over > 0 && (!fw || fw - over < 110);
       const every = everyTab() && tabs.firstChild;
       tabs.classList.remove("bare");
@@ -567,17 +600,26 @@ magpie.plugin("sessions", (ctx) => {
       }
       const compact = wide(over);
       if (over > 0 && !compact) filter.style.flexBasis = Math.ceil(fw - over) + "px";
-      comes.forEach((x, i) => { x.hidden = hid[i]; });
-      sel.textContent = word;
       tabs.hidden = compact || !data?.agents.length;
       pick.hidden = !compact || !tabNow();
-      if (!compact && pick.classList.contains("open")) closeProtoMenu();
-      if (compact && tabs.contains(focused)) pick.focus({ preventScroll: true });
-      else if (!compact && focused === pick) tabs.querySelector(".on")?.focus({ preventScroll: true });
+      wrap.classList.toggle("menu", compact);
+      return compact;
     };
-    // the head, not the tabs' box, which the search's width changes
-    fitObserver = new ResizeObserver(fit);
-    fitObserver.observe(page.querySelector(".sm-head"));
+    // whether the head holds it all: the search wide enough to type in, and
+    // the last button neither past the head's end nor on a line of its own
+    const whole = () => {
+      if (filter.hidden) return true;
+      const last = go.hidden ? page.querySelector(".sm-trash-btn") : go;
+      const b = last.getBoundingClientRect(), f = filter.getBoundingClientRect();
+      return filter.offsetWidth >= 60 && b.right <= bar.getBoundingClientRect().right + 0.5
+        && (b.top < wrap.getBoundingClientRect().bottom || b.top < f.bottom && f.top < b.bottom);
+    };
+    // the head, not the tabs' box, which the search's width changes. Fitted
+    // on the next frame: one line made two is a taller head, which in the
+    // observer's own call WebKit reports as a loop (see quotaFit)
+    let asked = 0;
+    fitObserver = new ResizeObserver(() => { asked ||= requestAnimationFrame(() => { asked = 0; fit(); }); });
+    fitObserver.observe(bar);
     fit();
     if (keepFocus) (pick.hidden ? tabs.querySelector(".on") : pick)?.focus({ preventScroll: true });
   }
@@ -1281,6 +1323,7 @@ magpie.plugin("sessions", (ctx) => {
     if (openedFor !== data.agent) {
       openedFor = data.agent;
       opened.clear();
+      inSight.clear();
       drawnIn.clear();
       const first = !everyone() && (list.find((s) => !scratch(groupOf(s)) && groupOf(s) !== DRAFTS) || list[0]);
       if (first) { opened.add(groupOf(first)); openTo.add(groupOf(first)); }
@@ -1322,6 +1365,8 @@ magpie.plugin("sessions", (ctx) => {
     const temp = groups.get(DRAFTS);
     const rowsOf = flat ? folderFlat : folderTree;
     const tops = rowsOf(all), restTops = rowsOf(rest);
+    if (flat) inSight.clear();
+    else if (!q) [...tops, ...restTops].forEach(keepInSight);
     openTo.clear();
     if (all.length || temp) {
       const box = el("div", "list sm-folders");
@@ -1332,6 +1377,10 @@ magpie.plugin("sessions", (ctx) => {
     if (rest.length) tree.append(othersBox(rest, restTops, q));
     if (others) tree.append(others);
     tree.append(...olderMore());
+    if (!flat && !q) {
+      inSight.clear();
+      for (const k of folderFolds.keys()) inSight.add(keyOf(k));
+    }
     toFocus();
   }
 
@@ -1405,6 +1454,15 @@ magpie.plugin("sessions", (ctx) => {
   const frameOf = (k, home) => k === "/" || /^\/\/[^/]*(?:\/[^/]+)?$/.test(k) || /^[a-z]:\/?$/i.test(k)
     || (!!home && (home === k || home.startsWith(k + "/")))
     || /^(?:[a-z]:|\/mnt\/[a-z]|\/\/[^/]+\/[^/]+)?\/(?:users|home)(?:\/[^/]+)?$/i.test(k) || /^\/mnt(?:\/[a-z])?$/i.test(k) || k === "/root";
+  // Sessions loaded later can put a new folder over those on screen (~/code
+  // over ~/code/a and ~/code/b, once one is elsewhere). It comes unfolded:
+  // shut, what the reader was looking at would be gone. A folder that was
+  // there already is left as the reader has it.
+  function keepInSight(f) {
+    if (inSight.has(keyOf(f.key)))
+      for (let u = f.up; u; u = u.up) if (!inSight.has(keyOf(u.key))) opened.add(u.key);
+    f.kids.forEach(keepInSight);
+  }
   function leafOf(cwd, items, order) {
     return { key: cwd, path: cwd, items, kids: [], members: items, order, up: null, depth: 0 };
   }
@@ -2772,7 +2830,6 @@ magpie.plugin("sessions", (ctx) => {
     title: "Sessions",
     mount(main) {
       page = main;
-      main.addEventListener("scroll", olderNear, { passive: true });
     },
     open: () => load(),
     relang: () => load(),

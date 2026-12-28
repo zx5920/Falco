@@ -107,8 +107,13 @@ var builtOptions stampedLists[Option]
 
 // buildVia is viaMagpie built afresh.
 func buildVia(agent, prefix string) []Option {
-	var out, groups []Option
 	agent, shown := catalogShown(agent)
+	return viaOf(agent, prefix, shown)
+}
+
+// viaOf is buildVia of shown, the entries agent is offered.
+func viaOf(agent, prefix string, shown []provider.Entry) []Option {
+	var out, groups []Option
 	// each provider's models the newest release first, unless the user put
 	// the agent's models in an order of their own (elis_pina on X: a model
 	// added late listed before the newer ones). CatalogFor itself stays in
@@ -171,7 +176,7 @@ func buildVia(agent, prefix string) []Option {
 			Icon: e.Provider.Icon, Group: e.Provider.Shown(), vendor: e.Provider.Name, Ref: e.ID, Free: e.Free, Rate: e.Rate, RateWas: e.RateWas, Tag: e.Tag, Context: e.Context, Whole: wholeOf(e.ID, e.Context), own: own[e.Provider.ID],
 			sub: e.Provider.Account != nil && (e.Provider.Account.Agent != "claude" || agent == "claude")}
 		if !e.Free {
-			o.Zero = e.Provider.PricedFree(set, e.Model)
+			o.Zero = e.Provider.PricedFree(&set, e.Model)
 		}
 		// the agent's own subscription's model, drawn as its own list draws it
 		if _, mine := own[e.Provider.ID]; mine {
@@ -610,7 +615,7 @@ func modelsOfEntries(agent string, shown []provider.Entry, labels, vendors []str
 		// user set on the model or on its provider, else a window they
 		// typed whole (#1809), else the one for every model, which codexcat
 		// answers from the settings it is given
-		m.Compact = provider.CompactFor(st, e, find)
+		m.Compact = provider.CompactFor(&st, e, find)
 		// what a call costs the user (Pi's cost, #781)
 		if pr, ok := priceOf(e); ok {
 			m.Price = &pr
