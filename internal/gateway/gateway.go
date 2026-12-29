@@ -1281,6 +1281,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		// and moves usage.jsonl into a gzipped part of the log once it is
 		// long, so a gateway that runs for months doesn't grow it forever
 		work.Go("usage.KeepLogRotated", func() { usage.KeepLogRotated(ctx) })
+		// and updates a plugin whose version has a hole at once, waiting for
+		// neither the hourly look nor for the plugins to be quiet
+		work.Go("provider.RaiseUnsafe", func() { provider.RaiseUnsafe(ctx) })
 		// and moves the built-in subscriptions being retired onto their plugins
 		work.Go("provider.KeepRetiringMoved", func() { provider.KeepRetiringMoved(ctx) })
 		// and makes a signed-in plugin's search API the web search's while
@@ -4005,6 +4008,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	} else if agent == ScienceID {
 		asked = scienceTurn(asked, body)
 	}
+	if ClaudeCalled != nil && agent == "claude" && local(r) {
+		ClaudeCalled()
+	}
 	// a stand-in that is a tier at an effort of its own ("<model>:<level>",
 	// #536) is that model at that level, as were it asked for so
 	at := func(m string) string {
@@ -4791,6 +4797,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	if from == provider.Responses {
 		if cp, ok := checkpointOf(body); ok {
 			checkpoint = &cp
+			hideName(r.Context(), cp.Who)
 			kept, keptPl, left := checkpointReaders(cands, pl, cp)
 			if !left && compactionAside(call.Kind, asked) {
 				// a call beside the conversation (an approval's review, a
@@ -5027,6 +5034,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			t.Done, t.Status, t.Error, t.Millis = true, call.Status, call.Error, time.Since(start).Milliseconds()
 		})
 		call.Route = rt.ID
+		hideName(r.Context(), aff.Last)
 		writeError(w, from, 400, goneError(g.Name, aff))
 		turnedAway()
 		return
@@ -8016,7 +8024,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// computer's, never the provider's fault, and every plugin
 		// candidate shares the same host, so none rests, no other plugin
 		// is asked next, nor this one retried in place; any non-plugin
-		// candidate left in the group may still answer
+		// candidate left in the group may still answer. A plugin held back
+		// for its hole (failUnsafe) is alone in it: another plugin's
+		// candidate may answer too (pastHost)
 		hostFail := ""
 		if hw.failed() {
 			hostFail = pluginHostFail(hw.code(), hw.errBody())
@@ -8034,7 +8044,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if zdr {
 				left = notMates(cands[i+1:], &c)
 			} else if pluginNoRoom {
-				left = nonPluginCandidates(cands[i+1:])
+				left = pastHost(hostFail, cands[i+1:], &c)
 			}
 			if len(left) > 0 {
 				if !noRoom && !pluginNoRoom {
@@ -8757,6 +8767,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			s.trace.update(tr, func(t *Route) { t.Fail = toldFail(other) })
 			failTo(w, kept, from, call.Status, call.Error)
 			break
+		} else if hw.tooLong && !hw.passing {
+			// what was held of it is let go: the agent is told why
+			failTo(w, kept, from, call.Status, call.Error)
 		} else if outgrew {
 			// in the agent's own words for it, for it to compact
 			failTo(w, kept, from, call.Status, hw.failMsg)
@@ -11639,9 +11652,10 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 		if !sse {
 			res.Body = io.NopCloser(gb)
 		} else {
-			message, status, err := gatherMessages(gb)
+			held := heldWhole(gb)
+			message, status, err := gatherMessages(held)
 			if err != nil {
-				msg := nameOnce(p, err.Error())
+				msg := nameOnce(p, held.told(err).Error())
 				if r.Context().Err() != nil {
 					status = 499
 				}
@@ -11691,7 +11705,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 	rd, sse := eventStream(res)
 	client := w
 	if gather != nil {
-		w = gather
+		w, rd = gather, heldWhole(rd)
 	}
 	h := w.Header()
 	for _, k := range []string{"Content-Type", "Request-Id", "X-Request-Id"} {
@@ -11699,6 +11713,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			h.Set(k, v)
 		}
 	}
+	notAPage(h)
 	if sse {
 		h.Set("Cache-Control", "no-cache")
 		h.Set("X-Accel-Buffering", "no")
@@ -12085,7 +12100,7 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			}
 			out = through(out)
 			if _, werr := write(out); werr != nil {
-				return res.StatusCode, "", true
+				return res.StatusCode, notTaken(p.Name, werr), true
 			}
 			if f != nil {
 				f.Flush()
@@ -12095,6 +12110,20 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 			rerr = err
 			break
 		}
+	}
+	if !sse && rerr == errWholeTooLong {
+		// half a JSON body is no reply: none of it goes on
+		msg := cutMidReply(p.Name, rerr)
+		if gather != nil {
+			return writeError(client, proto, http.StatusBadGateway, msg), msg, true
+		}
+		if hw := holdOf(w); hw != nil && hw.failWhole(proto, msg) {
+			return http.StatusBadGateway, msg, true
+		}
+		if wholeHold {
+			return writeError(w, proto, http.StatusBadGateway, msg), msg, true
+		}
+		return res.StatusCode, msg, true
 	}
 	// what's held at the end goes through the filters after the one
 	// that held it
@@ -12449,7 +12478,20 @@ func (s *Server) passthrough(w http.ResponseWriter, r *http.Request, p provider.
 // (every stream on an HTTP/2 connection that dropped ends so) was taken by
 // dsh's pi-ai for an error it doesn't retry, and the turn failed (#470).
 func cutMidReply(name string, err error) string {
+	if pastHolding(err) {
+		return name + ": " + err.Error()
+	}
 	return name + ": connection lost mid-reply (" + err.Error() + ")"
+}
+
+// notTaken is why a reply being handed on was not taken to its end: nothing
+// for a client that left, and its length for one magpie keeps for a second
+// look (recorder).
+func notTaken(name string, err error) string {
+	if pastHolding(err) {
+		return cutMidReply(name, err)
+	}
+	return ""
 }
 
 // noteSaidStatus carries the status a relayed stream's error frame named
@@ -12541,7 +12583,7 @@ func eventStream(res *http.Response) (io.Reader, bool) {
 		res.Header.Set("Content-Type", "text/event-stream")
 		return bareErrors(br), true
 	}
-	return br, false
+	return heldWhole(br), false
 }
 
 // apiRefused is the unfit mark of an API a provider refused whatever the
@@ -14365,7 +14407,7 @@ func (s *Server) translate(w http.ResponseWriter, r *http.Request, p provider.Pr
 		}
 		return writeVendorErrorFrom(w, from, actual, p, res, msg, b), msg
 	}
-	dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p))
+	dec := new(replyKept).of(carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p)))
 	rd, sse := eventStream(res)
 	if !sse {
 		// the provider ignored stream:true; read the whole reply as one
@@ -15089,7 +15131,7 @@ func encoder(proto provider.Protocol, w *sseWriter, r *Request, usage ...*Usage)
 	}
 	// a call whose id another has goes out under one of its own
 	// (distinct_call_ids.go, #11235)
-	enc = &distinctIDEncoder{streamEncoder: enc, msgs: r.Messages}
+	enc = &distinctIDEncoder{streamEncoder: enc, ids: replyCallIDs{msgs: r.Messages}}
 	// a call naming no function reaches no client, nor any encoder
 	// beneath (nameless_calls.go, #7565)
 	return &namelessEncoder{streamEncoder: enc}
@@ -16418,6 +16460,7 @@ func failTo(w http.ResponseWriter, a *keptAlive, proto provider.Protocol, status
 func streamError(w http.ResponseWriter, proto provider.Protocol, model string, status int, msg string) {
 	sw := newSSEWriter(w)
 	sw.begun = true
+	msg = namesUntold(w).text(msg)
 	text := saysPassing(status, saysBusy(status, msg))
 	ev := Event{Kind: KError, Text: text, Status: status}
 	overflow := tooLong(status, msg)
@@ -16507,9 +16550,10 @@ func toldFail(o *Try) string {
 
 // writeForwardError writes a transport or local host error returned by
 // s.forward / s.forwardTranslated. A plugin host out of slots
-// (plugin.ErrTooManyCalls, #10946) or without its Bun yet
-// (plugin.BunNotReadyError, #11615) returns 503 Service Unavailable saying
-// so instead of 502 Bad Gateway blaming the provider.
+// (plugin.ErrTooManyCalls, #10946), without its Bun yet
+// (plugin.BunNotReadyError, #11615) or holding back a plugin with a hole
+// (plugin.UnsafeError) returns 503 Service Unavailable saying so instead of
+// 502 Bad Gateway blaming the provider.
 func writeForwardError(w http.ResponseWriter, proto provider.Protocol, p provider.Provider, err error) (int, string) {
 	if pluginHostErr(err) {
 		msg := err.Error()

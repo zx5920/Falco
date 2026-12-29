@@ -168,7 +168,7 @@ func plainUnavailable(c *candidate, status int, body []byte) bool {
 	_, refused := policyRefusal(body)
 	return failureOf(c, status, body) == failOther && !vendorOverloaded(status, body) &&
 		!modelRefused(status, body) && !codexReset(status, body) && !protectionRefused(status, body) && !refused &&
-		!bodyHas(body, didNotStream) && !unansweredWords.Match(body) && refusalWords(status, body) != ""
+		!bodyHas(body, didNotStream) && !bodyHas(body, tooLongToHold) && !unansweredWords.Match(body) && refusalWords(status, body) != ""
 }
 
 // unansweredWords are the error Go's client gives a request that had no reply
@@ -707,6 +707,10 @@ const (
 	// yet, still downloading or its download failed (plugin.BunNotReadyError,
 	// #11615) — nothing reached the provider, so nobody rests
 	failRuntime = "plugin_runtime"
+	// failUnsafe: the plugin installed has a hole a message could run a
+	// command through (plugin.UnsafeError), and is sent nothing until it is
+	// updated — nothing reached the provider, so nobody rests
+	failUnsafe = "plugin_unsafe"
 )
 
 // pluginHostNoRoom reports whether a failed reply is magpie's own local plugin
@@ -717,9 +721,10 @@ func pluginHostNoRoom(status int, body []byte) bool {
 }
 
 // pluginHostFail is why magpie's own plugin host didn't take a call, "" for
-// any other failed reply: no slot free (failLocalCapacity), or no Bun to run
-// on yet (failRuntime). Every plugin's account would have met the same, and
-// no vendor was asked, so none rests for it.
+// any other failed reply: no slot free (failLocalCapacity), no Bun to run
+// on yet (failRuntime), or a version of the plugin with a hole (failUnsafe).
+// Every account of it would have met the same, and no vendor was asked, so
+// none rests for it.
 //
 // Read as the account's own 502, a Bun being downloaded again rested each
 // WorkBuddy account in turn, and they were still set aside once it was there
@@ -730,6 +735,8 @@ func pluginHostFail(status int, body []byte) string {
 		return failLocalCapacity
 	case status == http.StatusServiceUnavailable && bodyHas(body, plugin.BunNotReadyWords):
 		return failRuntime
+	case status == http.StatusServiceUnavailable && bodyHas(body, plugin.UnsafeWords):
+		return failUnsafe
 	}
 	return ""
 }
@@ -737,7 +744,24 @@ func pluginHostFail(status int, body []byte) string {
 // pluginHostErr is pluginHostFail for the error itself, before it is a reply.
 func pluginHostErr(err error) bool {
 	var noBun *plugin.BunNotReadyError
-	return errors.Is(err, plugin.ErrTooManyCalls) || errors.As(err, &noBun)
+	return errors.Is(err, plugin.ErrTooManyCalls) || errors.As(err, &noBun) || pluginUnsafeErr(err)
+}
+
+// pluginUnsafeErr is pluginHostErr for a plugin held back for its hole.
+func pluginUnsafeErr(err error) bool {
+	var unsafe *plugin.UnsafeError
+	return errors.As(err, &unsafe)
+}
+
+// pastHost is who of the candidates left may still answer after magpie's
+// plugin host didn't take c's call for why: any but a plugin's, as they
+// share the host, or, for a plugin with a hole (failUnsafe), any but c's
+// own provider's.
+func pastHost(why string, left []candidate, c *candidate) []candidate {
+	if why == failUnsafe {
+		return elsewhere(left, c)
+	}
+	return nonPluginCandidates(left)
 }
 
 // loopErrType is the usage log's ErrType for a reply ended for looping
@@ -872,31 +896,36 @@ func hasFoldASCII(b []byte, needle string) bool {
 	if len(b) < n {
 		return false
 	}
-	lo, hi := needle[0], needle[0]
-	if lo >= 'a' && lo <= 'z' {
-		hi = lo - 'a' + 'A'
+	// lo and up are the next place of each case of its first letter, looked
+	// for again only once passed: from every place anew, a body of the one
+	// case and none of the other was read to its end at every byte
+	starts := b[:len(b)-n+1]
+	next := func(c byte, from int) int {
+		if k := bytes.IndexByte(starts[from:], c); k >= 0 {
+			return from + k
+		}
+		return len(starts)
 	}
-	for i := 0; i <= len(b)-n; {
-		j := bytes.IndexByte(b[i:len(b)-n+1], lo)
-		k := -1
-		if hi != lo {
-			k = bytes.IndexByte(b[i:len(b)-n+1], hi)
-		}
-		switch {
-		case j < 0 && k < 0:
+	first, upper := needle[0], needle[0]
+	lo, up := next(first, 0), len(starts)
+	if first >= 'a' && first <= 'z' {
+		upper = first - 'a' + 'A'
+		up = next(upper, 0)
+	}
+	for {
+		i := min(lo, up)
+		if i == len(starts) {
 			return false
-		case j < 0:
-			j = k
-		case k >= 0 && k < j:
-			j = k
 		}
-		i += j
 		if foldIs(b[i:i+n], needle) {
 			return true
 		}
-		i++
+		if i == lo {
+			lo = next(first, i+1)
+		} else {
+			up = next(upper, i+1)
+		}
 	}
-	return false
 }
 
 // foldIs says b is w (lower case ASCII) in any case.
@@ -2579,10 +2608,10 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		// 451 is read (a System One group, a stream's late error frame)
 		return Rest{Why: failRefused, Status: status, By: "off", Until: now}
 	}
-	if host := pluginHostFail(status, body); host != "" || why == failLocalCapacity || why == failRuntime {
-		// magpie's own plugin host, out of slots (#10946) or without its
-		// Bun (#11615): nothing reached the provider, so never rest or
-		// count failures
+	if host := pluginHostFail(status, body); host != "" || why == failLocalCapacity || why == failRuntime || why == failUnsafe {
+		// magpie's own plugin host, out of slots (#10946), without its
+		// Bun (#11615) or holding back a plugin with a hole: nothing
+		// reached the provider, so never rest or count failures
 		return Rest{Why: cmp.Or(host, why), Status: status, By: "off", Until: now}
 	}
 	if agyToolsUnloaded(&c, body) {
