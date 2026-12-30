@@ -602,7 +602,8 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 			}
 			offered[t.Name] = true
 		}
-		if ns != (nsTool{}) {
+		// a call by a name too long to be given back stays as it was offered
+		if ns != (nsTool{}) && (ns.Namespace == "" || provider.NameBack(ns.Namespace, ns.Name)) {
 			if r.Namespaced == nil {
 				r.Namespaced = map[string]nsTool{}
 			}
@@ -2620,6 +2621,10 @@ func pickArgs(streamed, done string) string {
 }
 
 func (d *responsesDecoder) decode(data string, emit func(Event)) error {
+	// what is held is no event yet, so replyKept hasn't counted it
+	if max(d.waiting.n, d.customs.n, len(d.afterCall), len(d.addedID)) > placesMost {
+		return errPlacesTooMany()
+	}
 	if p, ok := pieceOf(data); ok {
 		return d.decodePiece(p, data, emit)
 	}
