@@ -1,5 +1,5 @@
 diff --git a/internal/agent/legacy.go b/internal/agent/legacy.go
-index 282b738aa..ee0c0eb26 100644
+index 78a4de0e2..bbbb6c40a 100644
 --- a/internal/agent/legacy.go
 +++ b/internal/agent/legacy.go
 @@ -1,6 +1,7 @@
@@ -10,8 +10,8 @@ index 282b738aa..ee0c0eb26 100644
  	"os"
  	"path/filepath"
  	"slices"
-@@ -71,6 +72,255 @@ func RenameLegacy() {
- 	}
+@@ -73,6 +74,255 @@ func renameLegacy(agents []*Agent) (moved bool) {
+ 	return moved
  }
  
 +// renameModelString rewrites the model string a config holds, magpie/… to
@@ -263,6 +263,6 @@ index 282b738aa..ee0c0eb26 100644
 +	_ = os.WriteFile(b, src, 0o600)
 +}
 +
- // MoveCursorEfforts moves an agent set to one of Cursor's ids at an effort
+ // moveEfforts moves an agent set to one of the provider's ids at an effort
  // (cursor/grok-4.7-low), from before kestrel offered each family as one
  // model, to that model (cursor/grok-4.7) spelled the same way, and — when

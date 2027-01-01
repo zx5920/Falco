@@ -1,8 +1,8 @@
 diff --git a/internal/cli/main.go b/internal/cli/main.go
-index ac9c15896..48249fd04 100644
+index 104d33ab3..d781c006c 100644
 --- a/internal/cli/main.go
 +++ b/internal/cli/main.go
-@@ -289,6 +289,9 @@ var startUp = func() {
+@@ -447,6 +447,9 @@ var startUp = func() {
  	// started by an update, the kestrel it replaces goes first: the moves
  	// below write the files it may still be writing
  	update.AwaitPredecessor()
@@ -12,12 +12,12 @@ index ac9c15896..48249fd04 100644
  	makeDirs()
  	settings.Migrate()
  	// every built-in plugin starts on (plugins.yml), on a new install too
-@@ -307,6 +310,8 @@ var startUp = func() {
+@@ -480,6 +483,8 @@ var startUp = func() {
  	// the moves below look at (a write among them reads them again)
  	release := provider.Hold()
- 	agent.RenameLegacy()
+ 	agent.StartMoves(version, opening)
 +	// what the original Magpie (and the first build of this shell) wrote
 +	agent.RenameFormer()
- 	agent.MoveCursorEfforts()
- 	agent.MoveAntigravityEfforts()
- 	agent.MoveOffAccountIDs()
+ 	release()
+ }
+ 
